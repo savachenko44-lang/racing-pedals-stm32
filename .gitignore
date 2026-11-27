@@ -1,0 +1,15 @@
+# Готовый бинарник — собирается из исходника PedalsConfig.cs
+*.exe
+
+# Личные пресеты пользователя
+curves.txt
+
+# Артефакты сборки и кэш
+build/
+__pycache__/
+*.pyc
+*.tmp
+*.bak
+
+# Сторонний справочный материал
+moza-r3-pedal-sensitivity-issue-pc-side-*.webp
