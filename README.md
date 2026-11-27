@@ -6,6 +6,12 @@ DIY-педали для симрейсинга на **STM32F103C8T6** с дву�
 
 ![Приложение Racing Pedals](docs/app-screenshot.png)
 
+## Скачать
+
+**Готовое приложение:** [PedalsConfig.exe](../../releases/latest/download/PedalsConfig.exe) — Windows, .NET Framework 4.0, установка не требуется. Все сборки — на [странице релизов](../../releases).
+
+Исходники можно собрать самостоятельно (`PedalsConfig.cs`, .NET Framework 4.0).
+
 ## Возможности
 
 - **Две независимые педали** — тормоз и газ, каждая со своей калибровкой и кривой.
