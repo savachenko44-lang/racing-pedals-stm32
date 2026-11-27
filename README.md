@@ -1,74 +1,80 @@
 # Racing Pedals v1.0
 
-DIY-педали для симрейсинга на **STM32F103C8T6** с двумя **HX711** и Windows-утилитой настройки. Две оси USB HID (X — тормоз, Y — газ), настраиваемые кривые и мёртвые зоны, кастомные пресеты и телеметрия в реальном времени.
+DIY sim-racing pedals built around an **STM32F103C8T6** and two **HX711** boards, with a Windows configuration app. Two USB HID axes (X = brake, Y = throttle), adjustable response curves and dead zones, custom curve presets, and live telemetry.
 
-> **Коротко:** STM32 Blue Pill + 2 × HX711 → USB HID джойстик, плюс приложение «Racing Pedals · CARBON» для калибровки и настройки кривых.
+> **TL;DR:** STM32 Blue Pill + 2 × HX711 → USB HID joystick, plus the "Racing Pedals · CARBON" app for calibration and curve tuning.
 
-![Приложение Racing Pedals](docs/app-screenshot.png)
+[Русская версия (Russian)](README.ru.md)
 
-## Скачать
+![Racing Pedals configuration app](docs/app-screenshot.png)
 
-**Готовое приложение:** [PedalsConfig.exe](../../releases/latest/download/PedalsConfig.exe) — Windows, .NET Framework 4.0, установка не требуется. Все сборки — на [странице релизов](../../releases).
+## Download
 
-Исходники можно собрать самостоятельно (`PedalsConfig.cs`, .NET Framework 4.0).
+**[PedalsConfig.exe](../../releases/latest/download/PedalsConfig.exe)** — Windows, .NET Framework 4.0, no installer required. All builds are on the [Releases page](../../releases).
 
-## Возможности
+You can also build the app from source (`PedalsConfig.cs`, .NET Framework 4.0).
 
-- **Две независимые педали** — тормоз и газ, каждая со своей калибровкой и кривой.
-- **Пять типов кривых**: линейная, прогрессивная (x²), регрессивная (sqrt), S-кривая и пользовательская из 5 точек. Точки кастомной кривой перетаскиваются прямо по графику.
-- **Пресеты кастомных кривых** хранятся на ПК в `curves.txt`, выбираются под графиком, автоматически восстанавливаются при запуске. Выбранный пресет при повторном нажатии «Сохранить» просто перезаписывается — без запроса имени.
-- **Мёртвая зона** 0–30 % для каждой педали, настраивается кликом, перетаскиванием или колесиком мыши.
-- **Две шкалы**: `RAW` (сырой сигнал) и `AXS` (итоговое значение 0..1023), график с живой точкой.
-- **Автоподключение** к педалям по VID/PID, без ручного выбора COM-порта.
-- **Автосохранение**: каждая команда `SET` / `SETCUSTOM` сразу пишется в flash педалей — отдельная кнопка «Сохранить» не нужна.
-- **Диагностика**: мигание встроенного светодиода PC13 при удачной/неудачной калибровке нуля, защита от зависшего HX711 (таймаут 150 мс), отсечение выбросов.
+## Features
 
-## Железо и подключение
+- **Two independent pedals** — brake and throttle, each with its own calibration and curve.
+- **Five curve types**: linear, progressive (x²), regressive (sqrt), S-curve, and a custom 5-point curve. Custom control points are dragged directly on the graph.
+- **Custom curve presets** are stored on the PC in `curves.txt`, selectable under each graph and restored automatically at startup. Pressing "Save" with a preset selected silently overwrites it — no naming prompt.
+- **Dead zone** 0–30 % per pedal, adjustable by click, drag or mouse wheel.
+- **Two scales**: `RAW` (raw sensor signal) and `AXS` (final 0..1023 value), plus a graph with a live indicator dot.
+- **Auto-connect** to the pedals by VID/PID — no manual COM-port selection needed.
+- **Auto-save**: every `SET` / `SETCUSTOM` command is written to the device flash immediately — a separate "Save" button is unnecessary.
+- **Diagnostics**: onboard PC13 LED indicates successful/failed zero calibration, HX711 timeout protection (150 ms), and spike rejection.
+- Dark "carbon" UI with a high-contrast fallback and visible keyboard focus.
 
-![Схема подключения](docs/wiring.png)
+## Hardware and wiring
 
-| Педаль | DT | SCK |
+![Wiring diagram](docs/wiring-en.png)
+
+### [Схема подключения (Russian diagram)](docs/wiring.png)
+
+| Pedal | DT | SCK |
 |---|---|---|
-| Тормоз | `PA0` | `PA1` |
-| Газ | `PA2` | `PA3` |
+| Brake | `PA0` | `PA1` |
+| Throttle | `PA2` | `PA3` |
 
-Оба модуля HX711 питаются от **3.3 В**, земля общая, перемычка частоты **RATE = 80 Гц**. Датчики подключаются к контактам `E+ / E− / S− / S+` (распиновка проводов у разных датчиков может отличаться — сверяйтесь с даташитом).
+Both HX711 modules are powered from **3.3 V**, share a common ground, and use the **RATE = 80 Hz** jumper. Load cells connect to `E+ / E− / S− / S+` (wire colors vary between sensors — check your datasheet).
 
-- **USB**: HID-джойстик (X = тормоз, Y = газ) + виртуальный COM-порт для настроек.
-- **Прошивка**: ST-Link, `SWDIO = PA13`, `SWCLK = PA14`. Контакт SWD в коде отключать нельзя.
-- VID `0x1EAF`, PID `0x5710`, название продукта `Racing Pedals`; COM-порт — интерфейс `MI_01`.
+- **USB**: HID joystick (X = brake, Y = throttle) + virtual COM port for configuration.
+- **Flashing**: ST-Link, `SWDIO = PA13`, `SWCLK = PA14`. Do not disable the SWD interface in firmware.
+- VID `0x1EAF`, PID `0x5710`, product string `Racing Pedals`; configuration COM port is interface `MI_01`.
 
-## Быстрый старт
+## Quick start
 
-1. Собрать схему по изображению выше, прошить `pedals_stm32f103_hx711.ino` через Arduino IDE (плата **Generic STM32F103C**, вариант **STM32F103C8**, USB support **HID (USBComposite)**).
-2. Подключить педали по USB — приложение `PedalsConfig.exe` найдёт их и подключится само.
-3. Педаль в покое → кнопка **«Ноль»**. Педаль в полный ход → **«Максимум»**.
-4. Выбрать кривую, настроить мёртвую зону, при желании нарисовать и сохранить свой пресет.
+1. Assemble the circuit above and flash `pedals_stm32f103_hx711.ino` with Arduino IDE (board: **Generic STM32F103C**, variant **STM32F103C8**, USB support: **HID (USBComposite)**).
+2. Connect the pedals over USB — `PedalsConfig.exe` discovers them automatically.
+3. Pedal at rest → **"Ноль" (Zero)**. Pedal fully pressed → **"Максимум" (Max)**.
+4. Pick a curve, set the dead zone, and optionally draw and save your own preset.
 
-**Важно:** «ноль» при каждом включении педалей перекалибруется заново (медиана 32 отсчётов). Если корректных отсчётов меньше 8, используется сохранённое значение из flash. Остальные настройки сохраняются в flash сразу при изменении.
+**Note:** the zero point is re-calibrated on every power-up (median of 32 samples). If fewer than 8 valid samples are available, the stored flash value is used. All other settings are written to flash as soon as they change.
 
-## Прошивка
+## Firmware
 
-Исходник: `pedals_stm32f103_hx711.ino`. Команды по USB CDC: `PING`, `GET`, `SET`, `SAVE`, `CAL0`, `CALMAX`, `SETCUSTOM`, `STREAM`, `FORMAT`, `RESET`, `LOAD`. Сохранение конфигурации — в последних страницах flash (EEPROM-эмуляция).
+Source: `pedals_stm32f103_hx711.ino`. USB CDC commands: `PING`, `GET`, `SET`, `SAVE`, `CAL0`, `CALMAX`, `SETCUSTOM`, `STREAM`, `FORMAT`, `RESET`, `LOAD`. Configuration is stored in the last flash pages (EEPROM emulation).
 
-Неблокирующее чтение HX711 с таймаутом, медиана из трёх отсчётов, адаптивная фильтрация, защита от выбросов (`|raw| >= 8000000`) и проверка «зависших» данных (150 мс).
+Non-blocking HX711 reads with timeout, median of three samples, adaptive filtering, spike rejection (`|raw| >= 8000000`) and stale-data detection (150 ms).
 
-## Приложение
+## Configuration app
 
-`PedalsConfig.cs` — исходник на C# (.NET Framework 4.0, без внешних библиотек), `PedalsConfig.exe` — готовая сборка, `PedalsConfig.ico` — иконка. Ярлык на рабочем столе необязателен. Тёмная тема «карбон» с высококонтрастным fallback и видимым фокусом.
+`PedalsConfig.cs` — C# source (.NET Framework 4.0, no external libraries); `PedalsConfig.exe` — prebuilt binary; `PedalsConfig.ico` — application icon (also embedded into the exe). A desktop shortcut is optional.
 
-Утилиты для диагностики из командной строки: `pedals_cmd.py`, `pedals_diag.py`, `hid_stream.py`, `pedals_config.py`. **Перед их запуском закройте `PedalsConfig.exe`** — он удерживает COM-порт.
+Command-line helpers: `pedals_cmd.py`, `pedals_diag.py`, `hid_stream.py`, `pedals_config.py`. **Close `PedalsConfig.exe` before running them** — it holds the COM port open.
 
-## Файлы
+## Files
 
-| Файл | Назначение |
+| File | Purpose |
 |---|---|
-| `pedals_stm32f103_hx711.ino` | прошивка STM32 |
-| `PedalsConfig.cs` / `PedalsConfig.exe` | исходник и сборка приложения |
-| `PedalsConfig.ico` | иконка |
-| `curves.txt` | пресеты кастомных кривых (создаётся приложением) |
-| `docs/wiring.png` | схема подключения |
-| `docs/app-screenshot.png` | скриншот приложения |
-| `*.py`, `run.bat` | утилиты и быстрый запуск |
+| `pedals_stm32f103_hx711.ino` | STM32 firmware |
+| `PedalsConfig.cs` | configuration app source (.NET Framework 4.0) |
+| `PedalsConfig.ico` | application icon |
+| `curves.txt` | custom curve presets (created by the app, not committed) |
+| `docs/wiring-en.png` | wiring diagram (English) |
+| `docs/wiring.png` | wiring diagram (Russian) |
+| `docs/app-screenshot.png` | application screenshot |
+| `*.py`, `run.bat` | diagnostic utilities and quick launch |
 
-Версия 1.0 — стабильная конфигурация прошивки и приложения.
+Version 1.0 is the stable baseline of both the firmware and the configuration app.
