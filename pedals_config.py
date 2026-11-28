@@ -24,6 +24,7 @@ GENERIC_READ = 0x80000000
 GENERIC_WRITE = 0x40000000
 OPEN_EXISTING = 3
 INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+kernel32.CreateFileA.restype = wintypes.HANDLE
 
 
 class COMSTAT(ctypes.Structure):
@@ -35,20 +36,7 @@ class COMSTAT(ctypes.Structure):
 class DCB(ctypes.Structure):
     _fields_ = [("DCBlength", wintypes.DWORD),
                 ("BaudRate", wintypes.DWORD),
-                ("fBinary", wintypes.DWORD),
-                ("fParity", wintypes.DWORD),
-                ("fOutxCtsFlow", wintypes.DWORD),
-                ("fOutxDsrFlow", wintypes.DWORD),
-                ("fDtrControl", wintypes.DWORD),
-                ("fDsrSensitivity", wintypes.DWORD),
-                ("fTXContinueOnXoff", wintypes.DWORD),
-                ("fOutX", wintypes.DWORD),
-                ("fInX", wintypes.DWORD),
-                ("fErrorChar", wintypes.DWORD),
-                ("fNull", wintypes.DWORD),
-                ("fRtsControl", wintypes.DWORD),
-                ("fAbortOnError", wintypes.DWORD),
-                ("fDummy2", wintypes.DWORD),
+                ("flags", wintypes.DWORD),
                 ("wReserved", wintypes.WORD),
                 ("XonLim", wintypes.WORD),
                 ("XoffLim", wintypes.WORD),
@@ -73,12 +61,14 @@ class COMMTIMEOUTS(ctypes.Structure):
 
 class WinSerial:
     def __init__(self, port, baud=115200, timeout=0.1):
-        self.handle = kernel32.CreateFileA(
+        handle = kernel32.CreateFileA(
             ("\\\\.\\" + port).encode("ascii"),
             GENERIC_READ | GENERIC_WRITE,
             0, None, OPEN_EXISTING, 0, None)
-        if self.handle == INVALID_HANDLE_VALUE or self.handle == 0:
+        if not handle or handle == INVALID_HANDLE_VALUE:
             raise OSError(ctypes.get_last_error(), f"Не удалось открыть {port}")
+        self.handle = wintypes.HANDLE(handle)
+        self._closed = False
 
         # DCB
         dcb = DCB()
@@ -91,6 +81,8 @@ class WinSerial:
             self.close()
             raise OSError(ctypes.get_last_error(), "BuildCommDCB")
         dcb.BaudRate = baud
+        # fDtrControl occupies bits 4–5; USBComposite requires DTR asserted.
+        dcb.flags = (dcb.flags & ~(3 << 4)) | (1 << 4)
         if not kernel32.SetCommState(self.handle, ctypes.byref(dcb)):
             self.close()
             raise OSError(ctypes.get_last_error(), "SetCommState")
@@ -104,7 +96,6 @@ class WinSerial:
         kernel32.SetCommTimeouts(self.handle, ctypes.byref(to))
 
         self.port = port
-        self._closed = False
 
     @property
     def in_waiting(self):

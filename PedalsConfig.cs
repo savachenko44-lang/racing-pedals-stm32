@@ -8,19 +8,52 @@ using System.Threading;
 using System.Windows.Forms;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Globalization;
+using System.Reflection;
+
+[assembly: AssemblyVersion("1.1.1.0")]
+[assembly: AssemblyFileVersion("1.1.1.0")]
 
 public class MainForm : Form
 {
-    SerialPort port;
-    Thread reader;
-    volatile bool running;
-    readonly object portLock = new object();
+    const int PointCount = 9;
+    const int AxisMax = 1023;
+    const int UserCurve = 4;
+    const string AppVersion = "1.1.1";
+    const string ProtocolVersion = "1.1";
+    const int ApplyDelayMs = 400;
+    const int ResponseTimeoutMs = 1000;
+    const int TelemetryTimeoutMs = 2000;
+
+    enum LinkState { Version, Stream, Ready, Changing, Refreshing, Incompatible }
+
+    sealed class Connection
+    {
+        public readonly SerialPort Port;
+        public readonly Action<string> WriteLine;
+        public volatile bool Closing;
+        public LinkState State;
+        public int Attempts;
+        public string Followup;
+        public int? ApplySince, ResponseSince;
+        public int LastTelemetry;
+        public Connection(SerialPort port, Action<string> writeLine = null)
+        {
+            Port = port;
+            WriteLine = writeLine ?? new Action<string>(port.WriteLine);
+        }
+    }
+
+    Connection connection, closingConnection;
+    bool closingForm, searchingPort;
+    int connectionAttempt;
 
     ComboBox portCombo;
     Button connectBtn, refreshBtn;
-    Label statusLbl;
+    Label statusLbl, commandLbl;
     Panel settingsPanel;
     CarbonTable settingsInner;
+    readonly List<Control> deviceControls = new List<Control>();
 
     // Brake (left)
     Label rawBLabel, axisBLabel;
@@ -43,12 +76,15 @@ public class MainForm : Form
     PictureBox curveGBox;
 
     Button resetBtn;
+    Button resetCurveBBtn, resetCurveGBtn;
 
-    string[] curves = { "Линейная", "Прогрессивная (x^2)", "Регрессивная (sqrt)", "S-кривая (smoothstep)", "Пользовательская (5 точек)" };
+    string[] curves = { "Линейная", "Прогрессивная (x^2)", "Регрессивная (sqrt)", "S-кривая (smoothstep)", "Пользовательская (9 точек)" };
 
-    int[] customB = { 0, 256, 512, 768, 1023 };
-    int[] customG = { 0, 256, 512, 768, 1023 };
+    int[] customB = LinearPoints();
+    int[] customG = LinearPoints();
     int dragIndex = -1;
+    int dragOriginal;
+    int dragStartY;
     bool dragIsGas = false;
     bool isLoading = false;
 
@@ -63,10 +99,11 @@ public class MainForm : Form
     bool presetsLoading = false;
     string presetFilePath;
     string selectedBName = "", selectedTName = "";
-    volatile int rawBVal, rawTVal, axisBVal, axisTVal;
-    volatile int zeroB, spanB, zeroT, spanT;
+    int rawBVal, rawTVal, axisBVal, axisTVal;
+    int zeroB, spanB, zeroT, spanT;
+    bool validB, validT;
+    Label restBLabel, restGLabel;
     int lastRawBarB, lastAxisB, lastRawBarT, lastAxisT;
-    System.Windows.Forms.Timer autoApplyTimer;
     System.Windows.Forms.Timer uiTimer;
     System.Windows.Forms.Timer autoConnectTimer;
     // SettingsHeight removed (popup now auto-sizes)
@@ -91,6 +128,14 @@ public class MainForm : Form
     static readonly Color GraphBg = HC ? SystemColors.Window : Color.FromArgb(18, 23, 36);
     static readonly Color GraphGrid = HC ? SystemColors.ControlDark : Color.FromArgb(42, 51, 70);
     static readonly string[] curveShort = { "LIN", "x²", "SQRT", "S", "USER" };
+
+    static int[] LinearPoints()
+    {
+        var points = new int[PointCount];
+        for (int i = 0; i < points.Length; ++i)
+            points[i] = (i * AxisMax + (PointCount - 1) / 2) / (PointCount - 1);
+        return points;
+    }
 
     static float CurveShape(float x, int type)
     {
@@ -240,7 +285,17 @@ public class MainForm : Form
         bool hover;
         bool focus;
         public bool Primary { get; set; }
-        public bool Selected { get; set; }
+        bool selected;
+        public bool Selected
+        {
+            get { return selected; }
+            set
+            {
+                if (value == selected) return;
+                selected = value;
+                Invalidate();
+            }
+        }
         int curveIndex = -1;
         public int CurveIndex { get { return curveIndex; } set { curveIndex = value; } }
 
@@ -482,7 +537,7 @@ public class MainForm : Form
 
     public MainForm()
     {
-        Text = "Racing Pedals · CARBON v1.0";
+        Text = "Racing Pedals · CARBON v" + AppVersion;
         try
         {
             var appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
@@ -490,8 +545,8 @@ public class MainForm : Form
         }
         catch { }
         Width = 980;
-        Height = 780;
-        MinimumSize = new Size(900, 720);
+        Height = 720;
+        MinimumSize = new Size(800, 620);
         StartPosition = FormStartPosition.CenterScreen;
         Font = new Font("Segoe UI", 10F);
         BackColor = Bg;
@@ -499,10 +554,7 @@ public class MainForm : Form
         DoubleBuffered = true;
         SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw, true);
 
-        autoApplyTimer = new System.Windows.Forms.Timer { Interval = 400 };
-        autoApplyTimer.Tick += (s, e) => { autoApplyTimer.Stop(); Apply(); };
-
-        autoConnectTimer = new System.Windows.Forms.Timer { Interval = 2000 };
+        autoConnectTimer = new System.Windows.Forms.Timer { Interval = 5000 };
         autoConnectTimer.Tick += (s, e) => TryAutoConnect();
 
         uiTimer = new System.Windows.Forms.Timer { Interval = 16 };
@@ -516,14 +568,16 @@ public class MainForm : Form
             Padding = new Padding(10),
             BackColor = Bg
         };
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        int statusHeight = Math.Max(32, Font.Height + 10);
+        int resultHeight = Font.Height + 6;
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, statusHeight + resultHeight));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
         Controls.Add(root);
 
         // ---- top: status + скрытое меню настроек ----
-        var top = new CarbonTable { Dock = DockStyle.Fill, ColumnCount = 3, AutoSize = true, BackColor = Color.Transparent };
-        top.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        top.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        var top = new CarbonTable { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 2, BackColor = Color.Transparent, Margin = Padding.Empty };
+        top.RowStyles.Add(new RowStyle(SizeType.Absolute, statusHeight));
+        top.RowStyles.Add(new RowStyle(SizeType.Absolute, resultHeight));
         top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
         top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -540,10 +594,20 @@ public class MainForm : Form
         top.Controls.Add(brandLbl, 0, 0);
 
         statusLbl = MakeLabel("Отключено");
+        statusLbl.AutoSize = false;
+        statusLbl.AutoEllipsis = true;
+        statusLbl.Dock = DockStyle.Fill;
+        statusLbl.TextAlign = ContentAlignment.MiddleLeft;
         statusLbl.ForeColor = Danger;
         statusLbl.Font = new Font("Segoe UI", 10F, FontStyle.Bold);
-        statusLbl.Margin = new Padding(0, 6, 8, 0);
+        statusLbl.Margin = new Padding(0, 0, 8, 0);
         top.Controls.Add(statusLbl, 1, 0);
+        commandLbl = MakeLabel("");
+        commandLbl.AutoSize = false;
+        commandLbl.AutoEllipsis = true;
+        commandLbl.Dock = DockStyle.Fill;
+        commandLbl.Margin = new Padding(0, 0, 8, 0);
+        top.Controls.Add(commandLbl, 1, 1);
 
         var settingsBtn = MakeButton("Настройки");
         settingsBtn.Width = 110;
@@ -585,13 +649,14 @@ public class MainForm : Form
         settingsInner.Controls.Add(refreshBtn, 2, 0);
         connectBtn = MakeButton("Подключить", true);
         connectBtn.Margin = new Padding(2, 2, 0, 2);
-        connectBtn.Click += (s, e) => { autoConnectEnabled = false; autoConnectTimer.Stop(); ToggleConnect(); };
+        connectBtn.Click += (s, e) => ToggleConnect();
         settingsInner.Controls.Add(connectBtn, 3, 0);
         
         // Format Flash on right side, second row
-        var formatBtn = MakeButton("Формат Flash");
+        var formatBtn = MakeButton("Полный сброс");
         formatBtn.Margin = new Padding(60, 2, 0, 2);
-        formatBtn.Click += (s, e) => { if (MessageBox.Show("Полностью очистить Flash и сбросить настройки?", "Формат", MessageBoxButtons.YesNo) == DialogResult.Yes) { Send("FORMAT"); Get(); } };
+        formatBtn.Click += (s, e) => { if (MessageBox.Show("Сбросить калибровку и кривые устройства? Отпустите педали для автонуля.", "Полный сброс", MessageBoxButtons.YesNo) == DialogResult.Yes) SendChange("FORMAT"); };
+        deviceControls.Add(formatBtn);
         settingsInner.Controls.Add(formatBtn, 4, 0);
         settingsPanel.Controls.Add(settingsInner);
         // Position popup below settings button
@@ -618,7 +683,6 @@ public class MainForm : Form
         pedals.Controls.Add(MakePedalPanel("Brake", false), 0, 0);
         pedals.Controls.Add(MakePedalPanel("Throttle", true), 1, 0);
         root.Controls.Add(pedals, 0, 1);
-        RestorePresetSelection();
 
         // ---- bottom: actions (full width) + narrow log ----
         var bottom = new CarbonTable { Dock = DockStyle.Bottom, Height = 62, ColumnCount = 1, RowCount = 1, BackColor = Color.Transparent };
@@ -631,7 +695,8 @@ public class MainForm : Form
         resetBtn = MakeButton("Сбросить");
         resetBtn.Dock = DockStyle.Fill;
         resetBtn.Margin = new Padding(2, 0, 2, 0);
-        resetBtn.Click += (s, e) => { if (MessageBox.Show("Сбросить настройки?", "Сброс", MessageBoxButtons.YesNo) == DialogResult.Yes) { Send("RESET"); Get(); } };
+        resetBtn.Click += (s, e) => { if (MessageBox.Show("Сбросить ход, мёртвую зону и режим? Ноль и точки USER сохранятся.", "Сброс", MessageBoxButtons.YesNo) == DialogResult.Yes) SendChange("RESET"); };
+        deviceControls.Add(resetBtn);
         af.Controls.Add(resetBtn, 0, 0);
         
         actions.Controls.Add(af);
@@ -641,17 +706,21 @@ public class MainForm : Form
         // Add settings popup on top of everything
         Controls.Add(settingsPanel);
         settingsPanel.BringToFront();
-        
+
+        SetDeviceEditing();
         RefreshPorts();
         Shown += (s, e) =>
         {
+            Rectangle work = Screen.FromControl(this).WorkingArea;
+            MinimumSize = new Size(Math.Min(MinimumSize.Width, work.Width), Math.Min(MinimumSize.Height, work.Height));
+            Size = new Size(Math.Min(Width, work.Width), Math.Min(Height, work.Height));
+            Location = new Point(Math.Max(work.Left, Math.Min(Left, work.Right - Width)),
+                                 Math.Max(work.Top, Math.Min(Top, work.Bottom - Height)));
             uiTimer.Start();
             autoConnectTimer.Start();
-            if (!TryAutoConnect())
-            {
-                statusLbl.Text = "Ожидание педалей…";
-                statusLbl.ForeColor = Muted;
-            }
+            statusLbl.Text = "Ожидание педалей…";
+            statusLbl.ForeColor = Muted;
+            TryAutoConnect();
         };
     }
 
@@ -668,6 +737,7 @@ public class MainForm : Form
         };
 
         var t = new CarbonTable { Dock = DockStyle.Fill, ColumnCount = 1, BackColor = Color.Transparent, Padding = new Padding(0), Margin = new Padding(0) };
+        t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
         t.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // title
         t.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // raw scale
         t.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // axis scale
@@ -725,6 +795,10 @@ public class MainForm : Form
             axisBLabel = new Label { Text = "axis: 0", AutoSize = true, ForeColor = Brake, Font = new Font("Consolas", 11F, FontStyle.Bold) };
             vals.Controls.Add(rawBLabel); vals.Controls.Add(axisBLabel);
         }
+        var restLabel = MakeLabel("");
+        restLabel.ForeColor = Muted;
+        if (isGas) restGLabel = restLabel; else restBLabel = restLabel;
+        vals.Controls.Add(restLabel);
         t.Controls.Add(vals, 0, 3);
 
         var calRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, AutoSize = true, BackColor = Color.Transparent, Margin = new Padding(0, 2, 0, 2) };
@@ -736,11 +810,11 @@ public class MainForm : Form
             cal0G = MakeButton("Ноль");
             cal0G.Dock = DockStyle.Fill;
             cal0G.Margin = new Padding(10, 2, 2, 2);
-            cal0G.Click += (s, e) => Send("CAL0 T");
+            cal0G.Click += (s, e) => SendChange("CAL0 T");
             calMaxG = MakeButton("Максимум");
             calMaxG.Dock = DockStyle.Fill;
             calMaxG.Margin = new Padding(2, 2, 10, 2);
-            calMaxG.Click += (s, e) => Send("CALMAX T");
+            calMaxG.Click += (s, e) => SendChange("CALMAX T");
             b0 = cal0G; b1 = calMaxG;
         }
         else
@@ -748,15 +822,17 @@ public class MainForm : Form
             cal0B = MakeButton("Ноль");
             cal0B.Dock = DockStyle.Fill;
             cal0B.Margin = new Padding(10, 2, 2, 2);
-            cal0B.Click += (s, e) => Send("CAL0 B");
+            cal0B.Click += (s, e) => SendChange("CAL0 B");
             calMaxB = MakeButton("Максимум");
             calMaxB.Dock = DockStyle.Fill;
             calMaxB.Margin = new Padding(2, 2, 10, 2);
-            calMaxB.Click += (s, e) => Send("CALMAX B");
+            calMaxB.Click += (s, e) => SendChange("CALMAX B");
             b0 = cal0B; b1 = calMaxB;
         }
         calRow.Controls.Add(b0, 0, 0);
         calRow.Controls.Add(b1, 1, 0);
+        deviceControls.Add(b0);
+        deviceControls.Add(b1);
         t.Controls.Add(calRow, 0, 4);
 
         var dzLabel = new Label { Text = "Мёртвая зона (%):", AutoSize = true, ForeColor = Fg, Margin = new Padding(0, 1, 0, 1), BackColor = Color.Transparent };
@@ -769,7 +845,7 @@ public class MainForm : Form
         if (isGas)
         {
             dzGTrack = new RaceSlider { Minimum = 0, Maximum = 30, Dock = DockStyle.Fill, AccessibleName = title + " — мёртвая зона" };
-            dzGTrack.ValueChanged += (s, e) => { dzGValue.Text = dzGTrack.Value.ToString(); InvalidateGraphs(); if (!isLoading && autoApplyTimer != null) { autoApplyTimer.Stop(); autoApplyTimer.Start(); } };
+            dzGTrack.ValueChanged += (s, e) => { dzGValue.Text = dzGTrack.Value.ToString(); QueueApply(); InvalidateGraphs(); };
             dzGValue = new Label { Text = "0", AutoSize = true, ForeColor = Gas, Font = new Font("Consolas", 11F, FontStyle.Bold), Margin = new Padding(6, 6, 0, 0), Anchor = AnchorStyles.Left };
             dzRow.Controls.Add(dzGTrack, 0, 0);
             dzRow.Controls.Add(dzGValue, 1, 0);
@@ -777,12 +853,13 @@ public class MainForm : Form
         else
         {
             dzBTrack = new RaceSlider { Minimum = 0, Maximum = 30, Dock = DockStyle.Fill, AccessibleName = title + " — мёртвая зона" };
-            dzBTrack.ValueChanged += (s, e) => { dzBValue.Text = dzBTrack.Value.ToString(); InvalidateGraphs(); if (!isLoading && autoApplyTimer != null) { autoApplyTimer.Stop(); autoApplyTimer.Start(); } };
+            dzBTrack.ValueChanged += (s, e) => { dzBValue.Text = dzBTrack.Value.ToString(); QueueApply(); InvalidateGraphs(); };
             dzBValue = new Label { Text = "0", AutoSize = true, ForeColor = Brake, Font = new Font("Consolas", 11F, FontStyle.Bold), Margin = new Padding(6, 6, 0, 0), Anchor = AnchorStyles.Left };
             dzRow.Controls.Add(dzBTrack, 0, 0);
             dzRow.Controls.Add(dzBValue, 1, 0);
         }
         t.Controls.Add(dzRow, 0, 6);
+        deviceControls.Add(isGas ? dzGTrack : dzBTrack);
 
         ComboBox curveCombo;
         if (isGas)
@@ -822,6 +899,7 @@ public class MainForm : Form
             int idx = i;
             b.Click += (s, e) => { curveCombo.SelectedIndex = idx; };
             curveBtns[i] = b;
+            deviceControls.Add(b);
             selector.Controls.Add(b, i, 0);
         }
         if (isGas) curveGBtns = curveBtns; else curveBBtns = curveBtns;
@@ -831,13 +909,15 @@ public class MainForm : Form
             var btns = isGas ? curveGBtns : curveBBtns;
             if (btns != null)
                 for (int i = 0; i < btns.Length; i++) btns[i].Selected = (i == curveCombo.SelectedIndex);
+            QueueApply();
+            UpdateCurveResetButtons();
             InvalidateGraphs();
-            if (!isLoading && autoApplyTimer != null) { autoApplyTimer.Stop(); autoApplyTimer.Start(); }
         };
         t.Controls.Add(selector, 0, 7);
 
         GraphBox box = new GraphBox { Dock = DockStyle.Fill, BackColor = GraphBg, BorderStyle = BorderStyle.FixedSingle, MinimumSize = new Size(100, 120), Cursor = Cursors.Hand };
         box.Resize += (s, e) => box.Invalidate();
+        box.MouseCaptureChanged += (s, e) => { if (!box.Capture && dragIsGas == isGas) CancelDrag(); };
         if (isGas)
         {
             curveGBox = box;
@@ -857,16 +937,16 @@ public class MainForm : Form
         t.Controls.Add(box, 0, 8);
 
         // ---- preset row (under the graph): choose / save / delete custom curves ----
-        t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        t.RowStyles.Add(new RowStyle(SizeType.Absolute, 38F));
         var presetRow = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            ColumnCount = 3,
-            AutoSize = true,
+            ColumnCount = 4,
             BackColor = Color.Transparent,
             Margin = new Padding(10, 6, 10, 2)
         };
         presetRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        presetRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         presetRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         presetRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         presetRow.RowStyles.Add(new RowStyle(SizeType.Absolute, 30F));
@@ -892,6 +972,8 @@ public class MainForm : Form
         savePresetBtn.Margin = new Padding(0, 1, 4, 1);
         savePresetBtn.AccessibleName = title + " — сохранить пресет";
         savePresetBtn.Click += (s, e) => SaveCurrentAsPreset(isGas);
+        deviceControls.Add(presetCombo);
+        deviceControls.Add(savePresetBtn);
 
         var delPresetBtn = MakeButton("✕", false);
         delPresetBtn.AutoSize = false;
@@ -902,9 +984,19 @@ public class MainForm : Form
         delPresetBtn.AccessibleName = title + " — удалить пресет";
         delPresetBtn.Click += (s, e) => DeleteSelectedPreset(presetCombo, isGas);
 
+        var resetCurveBtn = MakeButton("Сброс кривой", false);
+        resetCurveBtn.Font = savePresetBtn.Font;
+        resetCurveBtn.Width = TextRenderer.MeasureText(resetCurveBtn.Text, resetCurveBtn.Font).Width + 16;
+        resetCurveBtn.Height = 28;
+        resetCurveBtn.Margin = new Padding(2, 1, 0, 1);
+        resetCurveBtn.AccessibleName = title + " — сброс кривой";
+        resetCurveBtn.Click += (s, e) => ResetCustomCurve(isGas);
+        if (isGas) resetCurveGBtn = resetCurveBtn; else resetCurveBBtn = resetCurveBtn;
+
         presetRow.Controls.Add(presetCombo, 0, 0);
         presetRow.Controls.Add(savePresetBtn, 1, 0);
         presetRow.Controls.Add(delPresetBtn, 2, 0);
+        presetRow.Controls.Add(resetCurveBtn, 3, 0);
         t.Controls.Add(presetRow, 0, 9);
 
         if (isGas) presetGCombo = presetCombo; else presetBCombo = presetCombo;
@@ -926,7 +1018,7 @@ public class MainForm : Form
     {
         if (presetFilePath != null) return presetFilePath;
         string dir = Path.GetDirectoryName(Application.ExecutablePath);
-        string candidate = Path.Combine(dir, "curves.txt");
+        string candidate = Path.Combine(dir, "curves-v2.txt");
         try
         {
             // проверяем, что каталог приложения доступен на запись
@@ -937,7 +1029,7 @@ public class MainForm : Form
         {
             string ad = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "RacingPedals");
             Directory.CreateDirectory(ad);
-            presetFilePath = Path.Combine(ad, "curves.txt");
+            presetFilePath = Path.Combine(ad, "curves-v2.txt");
         }
         return presetFilePath;
     }
@@ -961,17 +1053,8 @@ public class MainForm : Form
                 int bar = line.IndexOf('|');
                 if (bar <= 0) continue;
                 string name = line.Substring(0, bar).Trim();
-                var parts = line.Substring(bar + 1).Split(',');
-                if (name.Length == 0 || parts.Length != 5) continue;
-                var pts = new int[5];
-                bool okAll = true;
-                for (int i = 0; i < 5; i++)
-                {
-                    int v;
-                    if (!int.TryParse(parts[i].Trim(), out v)) { okAll = false; break; }
-                    pts[i] = Math.Max(0, Math.Min(1023, v));
-                }
-                if (!okAll) continue;
+                int[] pts;
+                if (name.Length == 0 || !TryPoints(line.Substring(bar + 1), out pts)) continue;
                 presets.Add(new CurvePreset { Name = name, P = pts });
             }
         }
@@ -983,7 +1066,7 @@ public class MainForm : Form
         try
         {
             var lines = new List<string>();
-            lines.Add("# Racing Pedals — пресеты кастомных кривых (5 точек, 0..1023)");
+            lines.Add("# Racing Pedals — пресеты кастомных кривых (9 точек, 0..1023)");
             lines.Add("# selectedB=" + selectedBName);
             lines.Add("# selectedT=" + selectedTName);
             foreach (var p in presets)
@@ -1030,51 +1113,59 @@ public class MainForm : Form
         presetsLoading = false;
     }
 
-    // Восстановление выбранного пресета при запуске (без записи в педаль —
-    // устройство уже хранит эти точки в своей flash-памяти)
-    void RestorePresetSelection()
+    void SyncPresetSelection(bool isGas)
     {
-        isLoading = true;
-        ApplyPresetLocally(presetBCombo, false);
-        ApplyPresetLocally(presetGCombo, true);
-        isLoading = false;
-        InvalidateGraphs();
+        ComboBox combo = isGas ? presetGCombo : presetBCombo;
+        ComboBox mode = isGas ? curveGCombo : curveBCombo;
+        string name = isGas ? selectedTName : selectedBName;
+        int[] points = isGas ? customG : customB;
+        int index = mode.SelectedIndex == UserCurve ? presets.FindIndex(p =>
+            string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase) && SamePoints(p.P, points)) : -1;
+        presetsLoading = true;
+        combo.SelectedIndex = index + 1;
+        presetsLoading = false;
     }
 
-    void ApplyPresetLocally(ComboBox combo, bool isGas)
+    static bool SamePoints(int[] left, int[] right)
     {
-        if (combo == null) return;
-        int pi = combo.SelectedIndex - 1;
-        if (pi < 0 || pi >= presets.Count) return;
-        int[] src = presets[pi].P;
-        int[] dst = isGas ? customG : customB;
-        for (int i = 0; i < 5; i++) dst[i] = Math.Max(0, Math.Min(1023, src[i]));
-        var curveCombo = isGas ? curveGCombo : curveBCombo;
-        if (curveCombo != null) curveCombo.SelectedIndex = 4;
+        for (int i = 0; i < PointCount; ++i)
+            if (left[i] != right[i]) return false;
+        return true;
+    }
+
+    static string SetCustomCommand(bool isGas, int[] points)
+    {
+        return "SETCUSTOM " + (isGas ? "T " : "B ") +
+               string.Join(",", Array.ConvertAll(points, x => x.ToString(CultureInfo.InvariantCulture)));
     }
 
     void ApplyPreset(ComboBox combo, bool isGas)
     {
         int pi = combo.SelectedIndex - 1;
-        if (isGas) selectedTName = (pi >= 0 && pi < presets.Count) ? presets[pi].Name : "";
-        else selectedBName = (pi >= 0 && pi < presets.Count) ? presets[pi].Name : "";
-        SavePresetsToDisk();
         if (pi < 0 || pi >= presets.Count) return;
-
-        int[] src = presets[pi].P;
-        int[] dst = isGas ? customG : customB;
-        for (int i = 0; i < 5; i++) dst[i] = Math.Max(0, Math.Min(1023, src[i]));
-
         var curveCombo = isGas ? curveGCombo : curveBCombo;
-        if (curveCombo != null)
+        CurvePreset preset = presets[pi];
+        string followup = curveCombo.SelectedIndex == UserCurve ? null :
+            "SET curve" + (isGas ? "T" : "B") + "=4";
+        if (!SendChange(SetCustomCommand(isGas, preset.P), followup))
         {
-            isLoading = true;
-            curveCombo.SelectedIndex = 4; // «Пользовательская (5 точек)»
-            isLoading = false;
+            SyncPresetSelection(isGas);
+            return;
         }
+        if (isGas) selectedTName = preset.Name;
+        else selectedBName = preset.Name;
+        SavePresetsToDisk();
+        Array.Copy(preset.P, isGas ? customG : customB, PointCount);
+        isLoading = true;
+        curveCombo.SelectedIndex = UserCurve;
+        isLoading = false;
         InvalidateGraphs();
-        Send("SETCUSTOM " + (isGas ? "T " : "B ") + string.Join(",", Array.ConvertAll(dst, x => x.ToString())));
-        Apply();
+    }
+
+    void ResetCustomCurve(bool isGas)
+    {
+        if ((isGas ? curveGCombo : curveBCombo).SelectedIndex != UserCurve) return;
+        SendChange(SetCustomCommand(isGas, LinearPoints()));
     }
 
     void SaveCurrentAsPreset(bool isGas)
@@ -1243,17 +1334,18 @@ public class MainForm : Form
     void UpdateTelemetryUI()
     {
         if (rawBLabel == null || rawGLabel == null) return;
+        ProcessConnectionTimers(connection, Environment.TickCount);
 
-        string s = "raw: " + rawBVal;
+        string s = validB ? "raw: " + rawBVal : "raw: —";
         if (rawBLabel.Text != s) rawBLabel.Text = s;
         s = "axis: " + axisBVal;
         if (axisBLabel.Text != s) axisBLabel.Text = s;
-        s = "raw: " + rawTVal;
+        s = validT ? "raw: " + rawTVal : "raw: —";
         if (rawGLabel.Text != s) rawGLabel.Text = s;
         s = "axis: " + axisTVal;
         if (axisGLabel.Text != s) axisGLabel.Text = s;
-        int rb = RawToAxis(rawBVal, zeroB, spanB);
-        int rt = RawToAxis(rawTVal, zeroT, spanT);
+        int rb = validB ? RawToAxis(rawBVal, zeroB, spanB) : 0;
+        int rt = validT ? RawToAxis(rawTVal, zeroT, spanT) : 0;
         rawBBar.SetValue(rb);
         axisBBar.SetValue(axisBVal);
         rawGBar.SetValue(rt);
@@ -1277,6 +1369,15 @@ public class MainForm : Form
     {
         if (curveBBox != null) curveBBox.Invalidate();
         if (curveGBox != null) curveGBox.Invalidate();
+        UpdateRestLabel(restBLabel, curveBCombo, customB);
+        UpdateRestLabel(restGLabel, curveGCombo, customG);
+    }
+
+    static void UpdateRestLabel(Label label, ComboBox mode, int[] points)
+    {
+        if (label == null || mode == null) return;
+        label.Text = mode.SelectedIndex == UserCurve && points[0] > 0
+            ? string.Format("В покое: {0:F1} %", 100.0 * points[0] / AxisMax) : "";
     }
 
     void RefreshPorts()
@@ -1294,34 +1395,32 @@ public class MainForm : Form
         }
     }
 
-    bool TryAutoConnect()
+    void TryAutoConnect()
     {
-        if (!autoConnectEnabled) return false;
-        if (port != null && port.IsOpen)
+        if (!autoConnectEnabled || connection != null || closingConnection != null || searchingPort) return;
+        searchingPort = true;
+        int attempt = connectionAttempt;
+        ThreadPool.QueueUserWorkItem(_ =>
         {
-            autoConnectTimer.Stop();
-            return true;
-        }
-        string pedalPort = FindPedalPort();
-        if (string.IsNullOrEmpty(pedalPort)) return false;
-
-        if (!portCombo.Items.Contains(pedalPort)) portCombo.Items.Add(pedalPort);
-        portCombo.SelectedItem = pedalPort;
-        Connect(true);
-        if (port != null && port.IsOpen)
-        {
-            autoConnectTimer.Stop();
-            statusLbl.Text = "Авто: " + pedalPort;
-            statusLbl.ForeColor = Success;
-            return true;
-        }
-        return false;
+            string pedalPort = FindPedalPort();
+            PostToUi(() =>
+            {
+                searchingPort = false;
+                if (!autoConnectEnabled || connection != null || closingConnection != null ||
+                    attempt != connectionAttempt || string.IsNullOrEmpty(pedalPort)) return;
+                if (!portCombo.Items.Contains(pedalPort)) portCombo.Items.Add(pedalPort);
+                portCombo.SelectedItem = pedalPort;
+                Connect(true);
+            });
+        });
     }
 
     string FindPedalPort()
     {
         try
         {
+            var ports = new HashSet<string>(SerialPort.GetPortNames(), StringComparer.OrdinalIgnoreCase);
+            if (ports.Count == 0) return null;
             using (var searcher = new ManagementObjectSearcher("SELECT Name, PNPDeviceID FROM Win32_PnPEntity"))
             using (var results = searcher.Get())
             {
@@ -1334,7 +1433,7 @@ public class MainForm : Form
                     int close = name.LastIndexOf(')');
                     if (open < 0 || close <= open) continue;
                     string token = name.Substring(open + 1, close - open - 1);
-                    if (token.StartsWith("COM", StringComparison.OrdinalIgnoreCase)) return token.ToUpperInvariant();
+                    if (ports.Contains(token)) return token.ToUpperInvariant();
                 }
             }
         }
@@ -1344,19 +1443,28 @@ public class MainForm : Form
 
     void ToggleConnect()
     {
-        if (port == null || !port.IsOpen) Connect(); else Disconnect();
+        ++connectionAttempt;
+        if (connection != null)
+        {
+            autoConnectEnabled = false;
+            autoConnectTimer.Stop();
+            Disconnect();
+        }
+        else if (closingConnection == null)
+            Connect();
     }
 
     void Connect(bool silent = false)
     {
+        if (connection != null || closingConnection != null) return;
         if (portCombo.SelectedItem == null)
         {
             if (!silent) MessageBox.Show("Выберите COM-порт");
             return;
         }
+        var port = new SerialPort(portCombo.SelectedItem.ToString(), 115200);
         try
         {
-            port = new SerialPort(portCombo.SelectedItem.ToString(), 115200);
             port.ReadTimeout = 100;
             port.WriteTimeout = 100;
             port.DtrEnable = true;
@@ -1365,157 +1473,393 @@ public class MainForm : Form
         }
         catch (Exception e)
         {
-            if (!silent) MessageBox.Show(e.Message, "Ошибка");
-            port = null;
-            if (silent)
-            {
-                statusLbl.Text = "Порт занят: " + portCombo.SelectedItem;
-                statusLbl.ForeColor = Danger;
-            }
+            try { port.Dispose(); }
+            catch (Exception closeError) { System.Diagnostics.Debug.WriteLine(closeError); }
+            statusLbl.Text = "Порт недоступен: " + portCombo.SelectedItem;
+            statusLbl.ForeColor = Muted;
+            if (!silent && !IsTransportInterrupted(e)) ShowCommandResult(e.Message, true);
+            else System.Diagnostics.Debug.WriteLine(e);
             return;
         }
-        running = true;
-        reader = new Thread(ReaderLoop) { IsBackground = true };
+        var opened = new Connection(port);
+        connection = opened;
+        autoConnectEnabled = true;
+        autoConnectTimer.Stop();
+        var reader = new Thread(() => ReaderLoop(opened)) { IsBackground = true };
         reader.Start();
         connectBtn.Text = "Отключить";
-        statusLbl.Text = "Подключено: " + port.PortName;
-        statusLbl.ForeColor = Success;
-        Thread.Sleep(500);
-        Send("PING");
-        Send("STREAM ON");
-        Get();
+        statusLbl.Text = "Проверка прошивки: " + port.PortName;
+        statusLbl.ForeColor = Muted;
+        opened.Attempts = 1;
+        SendWithTimeout(opened, "GET");
     }
 
     void Disconnect()
     {
-        running = false;
-        if (reader != null) reader.Join(1000);
-        try { if (port != null && port.IsOpen) port.Close(); } catch { }
-        port = null;
+        Connection previous = connection;
+        connection = null;
+        if (previous != null)
+        {
+            previous.Closing = true;
+            previous.ApplySince = previous.ResponseSince = null;
+            previous.Followup = null;
+            closingConnection = previous;
+            connectBtn.Enabled = false;
+        }
+        CancelDrag();
+        validB = validT = false;
+        axisBVal = axisTVal = 0;
+        SetDeviceEditing();
         connectBtn.Text = "Подключить";
         statusLbl.Text = "Отключено";
-        statusLbl.ForeColor = Danger;
+        statusLbl.ForeColor = Muted;
+        ShowCommandResult("", false);
     }
 
-    void Send(string cmd)
+    bool SendWithTimeout(Connection session, string cmd)
     {
-        if (port == null || !port.IsOpen)
-        {
-            Log(">>> " + cmd + " (не подключено)");
-            return;
-        }
+        if (session == null || session != connection || session.Closing) return false;
         try
         {
-            lock (portLock) { port.WriteLine(cmd); }
-            Log(">>> " + cmd);
+            session.WriteLine(cmd);
+            session.ResponseSince = Environment.TickCount;
+            return true;
         }
         catch (Exception e)
         {
-            Log("Ошибка отправки: " + e.Message);
+            ConnectionFailed(session, e);
+            return false;
         }
     }
 
-    void ReaderLoop()
+    static bool IsTransportInterrupted(Exception error)
+    {
+        return error is IOException || error is InvalidOperationException ||
+               error is OperationCanceledException || error is TimeoutException;
+    }
+
+    void ConnectionFailed(Connection session, Exception error)
+    {
+        if (connection != session) return;
+        bool unexpected = error != null && !IsTransportInterrupted(error);
+        ConnectionFailed(session, unexpected ? error.Message : "", unexpected);
+    }
+
+    void ConnectionFailed(Connection session, string message, bool error = false)
+    {
+        if (connection != session) return;
+        Disconnect();
+        statusLbl.Text = autoConnectEnabled ? "Связь потеряна. Ожидание педалей…" : "Связь потеряна";
+        ShowCommandResult(message, error);
+    }
+
+    void FinishReader(Connection session, Exception error)
+    {
+        if (connection == session) ConnectionFailed(session, error);
+        if (closingConnection != session) return;
+        closingConnection = null;
+        connectBtn.Enabled = true;
+        if (autoConnectEnabled)
+        {
+            autoConnectTimer.Start();
+            TryAutoConnect();
+        }
+    }
+
+    static bool HasElapsed(int now, int? since, int delay)
+    {
+        return since.HasValue && unchecked(now - since.Value) >= delay;
+    }
+
+    void ProcessConnectionTimers(Connection session, int now)
+    {
+        if (session == null || session != connection) return;
+        if (HasElapsed(now, session.ApplySince, ApplyDelayMs))
+        {
+            session.ApplySince = null;
+            Apply();
+            InvalidateGraphs();
+        }
+        if (session != connection) return;
+        if (HasElapsed(now, session.ResponseSince, ResponseTimeoutMs))
+        {
+            session.ResponseSince = null;
+            if (session.State == LinkState.Version && session.Attempts++ < 3)
+                SendWithTimeout(session, "GET");
+            else
+                ConnectionFailed(session, "Нет ответа от устройства");
+        }
+        else if (session.State == LinkState.Ready && HasElapsed(now, session.LastTelemetry, TelemetryTimeoutMs))
+        {
+            ConnectionFailed(session, "Нет телеметрии");
+        }
+    }
+
+    void QueueApply()
+    {
+        if (!isLoading && CanEditDevice) connection.ApplySince = Environment.TickCount;
+    }
+
+    bool CanEditDevice { get { return connection != null && connection.State == LinkState.Ready; } }
+    bool ApplyPending { get { return connection != null && connection.ApplySince.HasValue; } }
+
+    void UpdateCurveResetButtons()
+    {
+        if (resetCurveBBtn != null)
+            resetCurveBBtn.Enabled = CanEditDevice && curveBCombo.SelectedIndex == UserCurve;
+        if (resetCurveGBtn != null)
+            resetCurveGBtn.Enabled = CanEditDevice && curveGCombo.SelectedIndex == UserCurve;
+    }
+
+    void SetDeviceEditing()
+    {
+        foreach (Control control in deviceControls) control.Enabled = CanEditDevice;
+        UpdateCurveResetButtons();
+        InvalidateGraphs();
+    }
+
+    bool SendChange(string command, string followup = null)
+    {
+        if (!CanEditDevice || dragIndex >= 0) return false;
+        if (ApplyPending)
+        {
+            ShowCommandResult("Дождитесь применения настроек", false);
+            return false;
+        }
+        Connection session = connection;
+        session.State = LinkState.Changing;
+        session.Followup = followup;
+        SetDeviceEditing();
+        return SendWithTimeout(session, command);
+    }
+
+    void PostToUi(Action action)
+    {
+        try
+        {
+            BeginInvoke((Action)(() => { if (!closingForm) action(); }));
+        }
+        catch (InvalidOperationException) { } // Closing/disposed handle.
+    }
+
+    void ReaderLoop(Connection session)
     {
         var sb = new StringBuilder();
-        while (running)
+        var chunk = new char[256];
+        bool overflow = false;
+        Exception failure = null;
+        try
         {
-            try
+            while (!session.Closing)
             {
-                if (port != null && port.IsOpen && port.BytesToRead > 0)
+                int count;
+                try { count = session.Port.Read(chunk, 0, chunk.Length); }
+                catch (TimeoutException) { continue; }
+                if (count == 0) break;
+                for (int i = 0; i < count; i++)
                 {
-                    string chunk;
-                    lock (portLock) { chunk = port.ReadExisting(); }
-                    sb.Append(chunk);
-                    while (sb.ToString().IndexOf('\n') >= 0)
+                    char c = chunk[i];
+                    if (c == '\n')
                     {
-                        string all = sb.ToString();
-                        int idx = all.IndexOf('\n');
-                        string line = all.Substring(0, idx).Trim();
-                        sb.Remove(0, idx + 1);
-                        if (line.Length > 0)
-                            HandleLine(line);
+                        if (!overflow && sb.Length > 0)
+                        {
+                            string line = sb.ToString().Trim();
+                            PostToUi(() => HandleLine(session, line));
+                        }
+                        overflow = false;
+                        sb.Length = 0;
+                    }
+                    else if (c != '\r' && !overflow)
+                    {
+                        if (sb.Length < 512) sb.Append(c);
+                        else overflow = true;
                     }
                 }
-                else
-                {
-                    Thread.Sleep(20);
-                }
             }
-            catch (Exception e)
+        }
+        catch (Exception e)
+        {
+            failure = e;
+        }
+        finally
+        {
+            try { session.Port.Dispose(); }
+            catch (Exception e) { if (failure == null) failure = e; }
+            PostToUi(() => FinishReader(session, failure));
+        }
+    }
+
+    void HandleLine(Connection session, string line)
+    {
+        if (session == null || session != connection || session.Closing || session.State == LinkState.Incompatible) return;
+        if (line.StartsWith("DATA ", StringComparison.Ordinal))
+        {
+            if (session.State != LinkState.Version && session.State != LinkState.Refreshing) return;
+            bool connecting = session.State == LinkState.Version;
+            var fields = ReadFields(line.Substring(5));
+            string version;
+            if (!fields.TryGetValue("ver", out version) || version != ProtocolVersion ||
+                !ApplyTelemetry(fields, true))
             {
-                Invoke((Action)(() => Log("ERR " + e.Message)));
-                break;
+                session.ResponseSince = null;
+                session.State = LinkState.Incompatible;
+                statusLbl.Text = "Требуется прошивка " + ProtocolVersion;
+                statusLbl.ForeColor = Danger;
+                ShowCommandResult(version != ProtocolVersion ? "Версия: " + (version ?? "1.0 или неизвестна") :
+                    "Некорректный ответ на GET", true);
+                SetDeviceEditing();
+                return;
+            }
+            session.ResponseSince = null;
+            session.LastTelemetry = Environment.TickCount;
+            session.State = connecting ? LinkState.Stream : LinkState.Ready;
+            SetDeviceEditing();
+            if (connecting)
+            {
+                ShowCommandResult("", false);
+                SendWithTimeout(session, "STREAM ON");
+            }
+            return;
+        }
+        if (line.StartsWith("STREAM ", StringComparison.Ordinal))
+        {
+            if (session.State == LinkState.Ready && ApplyTelemetry(ReadFields(line.Substring(7)), false))
+                session.LastTelemetry = Environment.TickCount;
+            return;
+        }
+        bool ok = line == "OK" || line.StartsWith("OK ", StringComparison.Ordinal);
+        bool error = line == "ERR" || line.StartsWith("ERR ", StringComparison.Ordinal);
+        if (!ok && !error) return;
+        if (session.State == LinkState.Stream)
+        {
+            if (error) { ConnectionFailed(session, line, true); return; }
+            session.ResponseSince = null;
+            session.State = LinkState.Ready;
+            session.LastTelemetry = Environment.TickCount;
+            statusLbl.Text = "Подключено: " + session.Port.PortName;
+            statusLbl.ForeColor = Success;
+            SetDeviceEditing();
+        }
+        else if (session.State == LinkState.Changing)
+        {
+            ShowCommandResult(line, error);
+            if (ok && session.Followup != null)
+            {
+                string followup = session.Followup;
+                session.Followup = null;
+                SendWithTimeout(session, followup);
+            }
+            else
+            {
+                session.Followup = null;
+                session.State = LinkState.Refreshing;
+                SendWithTimeout(session, "GET");
             }
         }
     }
 
-    void HandleLine(string line)
+    static Dictionary<string, string> ReadFields(string payload)
     {
-        if (line.StartsWith("DATA ") || line.StartsWith("STREAM "))
+        var fields = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (string token in payload.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries))
         {
-            string payload = line.Substring(line.IndexOf(' ') + 1);
-            ParseData(payload);
+            int eq = token.IndexOf('=');
+            if (eq > 0) fields[token.Substring(0, eq)] = token.Substring(eq + 1);
         }
+        return fields;
     }
 
-    void ParseData(string payload)
+    static bool TryPoints(string text, out int[] points)
     {
-        foreach (var tok in payload.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries))
-        {
-            int eq = tok.IndexOf('=');
-            if (eq < 0) continue;
-            string k = tok.Substring(0, eq);
-            string v = tok.Substring(eq + 1);
-            if (k == "customB" || k == "customT")
-            {
-                int[] arr = (k == "customB") ? customB : customG;
-                var parts = v.Split(',');
-                for (int i = 0; i < parts.Length && i < 5; i++)
-                {
-                    int pv;
-                    if (int.TryParse(parts[i], out pv))
-                    {
-                        arr[i] = Math.Max(0, Math.Min(1023, pv));
-                    }
-                }
-                if (curveBCombo != null) curveBBox.Invalidate();
-                if (curveGCombo != null) curveGBox.Invalidate();
-                continue;
-            }
-            int val;
-            if (!int.TryParse(v, out val)) continue;
+        points = null;
+        var parts = text.Split(',');
+        if (parts.Length != PointCount) return false;
+        var parsed = new int[PointCount];
+        for (int i = 0; i < parsed.Length; ++i)
+            if (!int.TryParse(parts[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed[i]) ||
+                parsed[i] < 0 || parsed[i] > AxisMax) return false;
+        points = parsed;
+        return true;
+    }
 
-            if (k == "zB") zeroB = val;
-            else if (k == "sB") spanB = val;
-            else if (k == "zT") zeroT = val;
-            else if (k == "sT") spanT = val;
-            else if (k == "rawB") rawBVal = val;
-            else if (k == "axB") axisBVal = val;
-            else if (k == "rawT") rawTVal = val;
-            else if (k == "axT") axisTVal = val;
-            else if (k == "dB") Invoke((Action)(() => { isLoading = true; dzBTrack.Value = Math.Max(0, Math.Min(30, val)); dzBValue.Text = dzBTrack.Value.ToString(); isLoading = false; }));
-            else if (k == "dT") Invoke((Action)(() => { isLoading = true; dzGTrack.Value = Math.Max(0, Math.Min(30, val)); dzGValue.Text = dzGTrack.Value.ToString(); isLoading = false; }));
-            else if (k == "cB") Invoke((Action)(() => { isLoading = true; if (val >= 0 && val < curves.Length) curveBCombo.SelectedIndex = val; isLoading = false; }));
-            else if (k == "cT") Invoke((Action)(() => { isLoading = true; if (val >= 0 && val < curves.Length) curveGCombo.SelectedIndex = val; isLoading = false; }));
+    static bool TryField(Dictionary<string, string> fields, string key, int min, int max, out int value)
+    {
+        value = 0;
+        string text;
+        return fields.TryGetValue(key, out text) &&
+            int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out value) &&
+            value >= min && value <= max;
+    }
+
+    struct PedalState
+    {
+        public int Raw, Axis, Zero, Span, Deadzone, Curve, Valid;
+        public int[] Points;
+    }
+
+    static bool TryPedal(Dictionary<string, string> fields, string suffix, bool full, out PedalState pedal)
+    {
+        pedal = new PedalState();
+        if (!TryField(fields, "raw" + suffix, -7999999, 7999999, out pedal.Raw) ||
+            !TryField(fields, "ax" + suffix, 0, AxisMax, out pedal.Axis) ||
+            !TryField(fields, "z" + suffix, -7999999, 7999999, out pedal.Zero) ||
+            !TryField(fields, "valid" + suffix, 0, 1, out pedal.Valid) ||
+            (pedal.Valid == 0 && pedal.Axis != 0)) return false;
+        if (!full) return true;
+        string points;
+        return TryField(fields, "s" + suffix, 1000, 10000000, out pedal.Span) &&
+            TryField(fields, "d" + suffix, 0, 30, out pedal.Deadzone) &&
+            TryField(fields, "c" + suffix, 0, UserCurve, out pedal.Curve) &&
+            fields.TryGetValue("custom" + suffix, out points) && TryPoints(points, out pedal.Points);
+    }
+
+    bool ApplyTelemetry(Dictionary<string, string> fields, bool full)
+    {
+        PedalState brake, throttle;
+        if (!TryPedal(fields, "B", full, out brake) || !TryPedal(fields, "T", full, out throttle)) return false;
+        bool validChanged = validB != (brake.Valid == 1) || validT != (throttle.Valid == 1);
+        rawBVal = brake.Raw; axisBVal = brake.Axis; zeroB = brake.Zero; validB = brake.Valid == 1;
+        rawTVal = throttle.Raw; axisTVal = throttle.Axis; zeroT = throttle.Zero; validT = throttle.Valid == 1;
+        if (full)
+        {
+            spanB = brake.Span; spanT = throttle.Span;
+            customB = brake.Points; customG = throttle.Points;
+            isLoading = true;
+            dzBTrack.Value = brake.Deadzone; dzGTrack.Value = throttle.Deadzone;
+            curveBCombo.SelectedIndex = brake.Curve; curveGCombo.SelectedIndex = throttle.Curve;
+            isLoading = false;
+            SyncPresetSelection(false);
+            SyncPresetSelection(true);
         }
+        if (full || validChanged) InvalidateGraphs();
+        return true;
     }
 
     void Apply()
     {
         int cb = curveBCombo.SelectedIndex;
         int cg = curveGCombo.SelectedIndex;
-        Send(string.Format("SET dzB={0} dzT={1} curveB={2} curveT={3}", dzBTrack.Value, dzGTrack.Value, cb, cg));
+        SendChange(string.Format(CultureInfo.InvariantCulture, "SET dzB={0} dzT={1} curveB={2} curveT={3}",
+            dzBTrack.Value, dzGTrack.Value, cb, cg));
     }
 
-    void Get()
+    void ShowCommandResult(string text, bool error)
     {
-        Send("GET");
+        commandLbl.Text = text;
+        commandLbl.ForeColor = error ? Danger : Muted;
     }
 
-    void Log(string text)
+    const int PlotMargin = 16;
+
+    static float DeadzoneRatio(int span, int percent)
     {
-        // лог отключён по желанию пользователя
+        return span > 0 ? (span * percent / 100) / (float)span : percent / 100f;
+    }
+
+    static PointF CurveNode(int index, int value, float deadzone, int width, int height)
+    {
+        float x = deadzone + (1f - deadzone) * index / (PointCount - 1);
+        return new PointF(PlotMargin + x * width, PlotMargin + height - value / (float)AxisMax * height);
     }
 
     void DrawCurve(Graphics g, int dzPercent, int curveType, Color color, bool isGas)
@@ -1527,7 +1871,7 @@ public class MainForm : Form
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.Clear(GraphBg);
 
-        int m = 16;
+        int m = PlotMargin;
         int plotW = w - 2 * m;
         int plotH = h - 2 * m;
 
@@ -1552,23 +1896,17 @@ public class MainForm : Form
         }
 
         const int steps = 100;
-        var pts = new PointF[steps + 1];
+        float dz = DeadzoneRatio(isGas ? spanT : spanB, dzPercent);
+        var pts = new PointF[curveType == UserCurve ? PointCount + 1 : steps + 1];
         int[] custom = isGas ? customG : customB;
-        if (curveType == 4)
+        if (curveType == UserCurve)
         {
-            for (int i = 0; i <= steps; i++)
-            {
-                float x = i / (float)steps;
-                float seg = x * 4f;
-                int k = Math.Min(3, (int)seg);
-                float f = seg - k;
-                float yval = (custom[k] + (custom[k + 1] - custom[k]) * f) / 1023f;
-                pts[i] = new PointF(m + x * plotW, m + plotH - yval * plotH);
-            }
+            for (int i = 0; i < PointCount; i++)
+                pts[i + 1] = CurveNode(i, custom[i], dz, plotW, plotH);
+            pts[0] = new PointF(m, pts[1].Y);
         }
         else
         {
-            float dz = dzPercent / 100f;
             for (int i = 0; i <= steps; i++)
             {
                 float x = i / (float)steps;
@@ -1587,28 +1925,34 @@ public class MainForm : Form
 
         using (var fill = new SolidBrush(Color.FromArgb(42, color)))
         {
-            var poly = new PointF[steps + 3];
+            var poly = new PointF[pts.Length + 2];
             poly[0] = new PointF(m, m + plotH);
-            for (int i = 0; i <= steps; i++) poly[i + 1] = pts[i];
-            poly[steps + 2] = new PointF(m + plotW, m + plotH);
+            Array.Copy(pts, 0, poly, 1, pts.Length);
+            poly[poly.Length - 1] = new PointF(m + plotW, m + plotH);
             g.FillPolygon(fill, poly);
         }
         using (var pen = new Pen(color, 2.5f))
             g.DrawLines(pen, pts);
 
-        if (curveType == 4)
+        if (curveType == UserCurve)
         {
-            for (int i = 0; i < 5; i++)
+            using (var fill = new SolidBrush(color))
             {
-                float px = m + (i / 4f) * plotW;
-                float py = m + plotH - (custom[i] / 1023f) * plotH;
-                g.FillEllipse(new SolidBrush(color), px - 5, py - 5, 10, 10);
-                g.DrawEllipse(Pens.White, px - 5, py - 5, 10, 10);
+                for (int i = 1; i < pts.Length; i++)
+                {
+                    float px = pts[i].X, py = pts[i].Y;
+                    g.FillEllipse(fill, px - 5, py - 5, 10, 10);
+                    g.DrawEllipse(Pens.White, px - 5, py - 5, 10, 10);
+                }
             }
         }
 
-        float markIn = isGas ? RawToAxis(rawTVal, zeroT, spanT) / 1023f : RawToAxis(rawBVal, zeroB, spanB) / 1023f;
-        float markOut = (isGas ? axisTVal : axisBVal) / 1023f;
+        if (!CanEditDevice || ApplyPending || (dragIndex >= 0 && dragIsGas == isGas) ||
+            !(isGas ? validT : validB)) return;
+        int span = isGas ? spanT : spanB;
+        if (span <= 0) return;
+        float markIn = (isGas ? rawTVal - zeroT : rawBVal - zeroB) / (float)span;
+        float markOut = (isGas ? axisTVal : axisBVal) / (float)AxisMax;
         markIn = Math.Max(0f, Math.Min(1f, markIn));
         markOut = Math.Max(0f, Math.Min(1f, markOut));
         float mx = m + markIn * plotW;
@@ -1618,35 +1962,41 @@ public class MainForm : Form
             g.DrawLine(guide, mx, m, mx, m + plotH);
             g.DrawLine(guide, m, my, m + plotW, my);
         }
-        g.FillEllipse(new SolidBrush(Color.FromArgb(245, 255, 255, 255)), mx - 6, my - 6, 12, 12);
+        using (var fill = new SolidBrush(Color.FromArgb(245, 255, 255, 255)))
+            g.FillEllipse(fill, mx - 6, my - 6, 12, 12);
         using (var markerPen = new Pen(color, 3f))
             g.DrawEllipse(markerPen, mx - 6, my - 6, 12, 12);
     }
 
     void OnCurveMouseDown(MouseEventArgs e, bool isGas)
     {
-        if ((isGas ? curveGCombo.SelectedIndex : curveBCombo.SelectedIndex) != 4) return;
+        if (e.Button != MouseButtons.Left || !CanEditDevice || ApplyPending || dragIndex >= 0 ||
+            (isGas ? curveGCombo.SelectedIndex : curveBCombo.SelectedIndex) != UserCurve) return;
         PictureBox box = isGas ? curveGBox : curveBBox;
         int w = box.Width, h = box.Height;
-        int m = 16;
-        int plotW = w - 2 * m;
-        int plotH = h - 2 * m;
+        if (w < 40 || h < 40) return;
+        int plotW = w - 2 * PlotMargin;
+        int plotH = h - 2 * PlotMargin;
+        float dz = isGas ? DeadzoneRatio(spanT, dzGTrack.Value) : DeadzoneRatio(spanB, dzBTrack.Value);
         int[] custom = isGas ? customG : customB;
         int best = -1;
         float bestDist = 12f;
-        for (int i = 0; i < 5; i++)
+        for (int i = 0; i < PointCount; i++)
         {
-            float px = m + (i / 4f) * plotW;
-            float py = m + plotH - (custom[i] / 1023f) * plotH;
-            float dx = e.X - px;
-            float dy = e.Y - py;
+            PointF point = CurveNode(i, custom[i], dz, plotW, plotH);
+            float dx = e.X - point.X;
+            float dy = e.Y - point.Y;
             float dist = (float)Math.Sqrt(dx * dx + dy * dy);
             if (dist < bestDist) { bestDist = dist; best = i; }
         }
         if (best >= 0)
         {
             dragIndex = best;
+            dragOriginal = custom[best];
+            dragStartY = e.Y;
             dragIsGas = isGas;
+            box.Capture = true;
+            box.Invalidate();
         }
     }
 
@@ -1654,34 +2004,47 @@ public class MainForm : Form
     {
         if (dragIndex < 0 || dragIsGas != isGas) return;
         PictureBox box = isGas ? curveGBox : curveBBox;
-        int w = box.Width, h = box.Height;
-        int m = 16;
-        int plotH = h - 2 * m;
+        int plotH = box.Height - 2 * PlotMargin;
+        if (plotH <= 0) return;
         int[] custom = isGas ? customG : customB;
-        int y = e.Y;
-        int min = m;
-        int max = m + plotH;
-        if (y < min) y = min;
-        if (y > max) y = max;
-        int val = (int)Math.Round((max - y) / (float)plotH * 1023f);
-        if (val < 0) val = 0;
-        if (val > 1023) val = 1023;
+        int delta = dragStartY - e.Y;
+        int val;
+        if (delta > 0 && e.Y <= PlotMargin) val = AxisMax;
+        else if (delta < 0 && e.Y >= PlotMargin + plotH) val = 0;
+        else
+        {
+            int increment = (int)Math.Round(delta * (double)AxisMax / plotH, MidpointRounding.AwayFromZero);
+            val = Math.Max(0, Math.Min(AxisMax, dragOriginal + increment));
+        }
+        if (custom[dragIndex] == val) return;
         custom[dragIndex] = val;
-        box.Invalidate();
+        InvalidateGraphs();
     }
 
     void OnCurveMouseUp(MouseEventArgs e, bool isGas)
     {
-        if (dragIndex < 0 || dragIsGas != isGas) return;
+        if (e.Button != MouseButtons.Left || dragIndex < 0 || dragIsGas != isGas) return;
+        int edited = dragIndex;
         dragIndex = -1;
         int[] custom = isGas ? customG : customB;
-        string cmd = "SETCUSTOM " + (isGas ? "T " : "B ") + string.Join(",", Array.ConvertAll(custom, x => x.ToString()));
-        Send(cmd);
+        (isGas ? curveGBox : curveBBox).Capture = false;
+        if (custom[edited] != dragOriginal && !SendChange(SetCustomCommand(isGas, custom)))
+            custom[edited] = dragOriginal;
+        InvalidateGraphs();
+    }
+
+    void CancelDrag()
+    {
+        if (dragIndex < 0) return;
+        (dragIsGas ? customG : customB)[dragIndex] = dragOriginal;
+        dragIndex = -1;
+        (dragIsGas ? curveGBox : curveBBox).Capture = false;
+        InvalidateGraphs();
     }
 
     protected override void WndProc(ref Message m)
     {
-        if (m.Msg == 0x020A)
+        if (m.Msg == 0x020A && CanEditDevice && dragIndex < 0)
         {
             RaceSlider target = null;
             var mouse = Control.MousePosition;
@@ -1700,8 +2063,12 @@ public class MainForm : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
-        Disconnect();
         base.OnFormClosing(e);
+        if (e.Cancel) return;
+        closingForm = true;
+        autoConnectTimer.Stop();
+        uiTimer.Stop();
+        Disconnect();
     }
 }
 

@@ -16,6 +16,7 @@ winmm = ctypes.WinDLL("winmm")
 class JOYCAPSW(ctypes.Structure):
     _fields_ = [
         ("wMid", wintypes.WORD), ("wPid", wintypes.WORD),
+        ("szPname", wintypes.WCHAR * 32),
         ("wXmin", wintypes.UINT), ("wXmax", wintypes.UINT),
         ("wYmin", wintypes.UINT), ("wYmax", wintypes.UINT),
         ("wZmin", wintypes.UINT), ("wZmax", wintypes.UINT),
@@ -27,14 +28,15 @@ class JOYCAPSW(ctypes.Structure):
         ("wCaps", wintypes.UINT), ("wMaxAxes", wintypes.UINT),
         ("wNumAxes", wintypes.UINT), ("wMaxButtons", wintypes.UINT),
         ("szRegKey", wintypes.WCHAR * 32),
-        ("szPname", wintypes.WCHAR * 32),
-        ("szOEMVxD", wintypes.WCHAR * 32),
+        ("szOEMVxD", wintypes.WCHAR * 260),
     ]
 
 
 def joy_name(idx):
     caps = JOYCAPSW()
     if winmm.joyGetDevCapsW(idx, ctypes.byref(caps), ctypes.sizeof(caps)) == 0:
+        if (caps.wMid, caps.wPid) == (0x1EAF, 0x5710):
+            return "Racing Pedals"
         return caps.szPname
     return "?"
 
@@ -73,8 +75,9 @@ def main():
         print("  ID=%d  %s  X=%d Y=%d" % d)
     idx = devices[0][0]
     for d in devices:
-        if "Racing" in d[1] or "Pedal" in d[1] or "1EAF" in d[1]:
+        if d[1] == "Racing Pedals":
             idx = d[0]
+            break
     if len(sys.argv) > 2:
         idx = int(sys.argv[2])
     print(f"Читаем ID={idx} ({joy_name(idx)})")
