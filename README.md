@@ -6,13 +6,15 @@ DIY sim-racing pedals built around an **STM32F103C8T6** and two **HX711** boards
 
 [Русская версия (Russian)](README.ru.md)
 
-![Racing Pedals configuration app (v1.0)](docs/app-screenshot.png)
+![Racing Pedals configuration app v1.1.1](docs/app-screenshot.png)
 
 ## Download
 
 **[PedalsConfig.exe](../../releases/latest/download/PedalsConfig.exe)** — Windows, .NET Framework 4.0, no installer required. All builds are on the [Releases page](../../releases).
 
 Run `build.bat` to build the app from source (.NET Framework 4.0 compiler). Use matching 1.1 versions of the firmware and app.
+
+> **Compatibility:** firmware 1.1 and app 1.1.x must be used together. App 1.1.1 rejects firmware 1.0: it detects the old `GET` response, blocks all writes and asks you to update. Firmware 1.1 rejects the five-value `SETCUSTOM` sent by app 1.0 and returns 9 values in `GET`, which the old app cannot display correctly. Update the firmware and the app as a pair.
 
 ## Features
 
