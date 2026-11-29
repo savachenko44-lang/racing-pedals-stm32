@@ -4,6 +4,8 @@
 # Личные пресеты пользователя
 curves.txt
 curves-v2.txt
+curves-brake.txt
+curves-throttle.txt
 
 # Артефакты сборки и кэш
 build/
@@ -14,3 +16,11 @@ __pycache__/
 
 # Сторонний справочный материал
 moza-r3-pedal-sensitivity-issue-pc-side-*.webp
+
+# Локальные рабочие документы и граф — в публикацию не входят
+PROGRESS.md
+IMPLEMENTATION_PLAN.md
+graphify-out/
+
+# Промежуточные макеты дизайна; для сборки нужен только app_icon.png
+design/v1.2/*_window.png.png

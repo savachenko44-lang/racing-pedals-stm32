@@ -1,0 +1,5 @@
+# Arduino sketches are C++ and otherwise omitted from Graphify's scan.
+language.ino=cpp
+# Index the Windows launch/build scripts and manifest as text.
+language.bat=.txt
+language.manifest=.txt
