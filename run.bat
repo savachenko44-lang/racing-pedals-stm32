@@ -2,8 +2,8 @@
 setlocal
 set "APP=%~dp0PedalsConfig.exe"
 if not exist "%APP%" (
-  echo Racing Pedals 1.2.5: PedalsConfig.exe not found next to run.bat.
+  echo Racing Pedals 2.0.0: PedalsConfig.exe not found next to run.bat.
   exit /b 1
 )
-start "Racing Pedals 1.2.5" /d "%~dp0." "%APP%"
+start "Racing Pedals 2.0.0" /d "%~dp0." "%APP%"
 exit /b %ERRORLEVEL%

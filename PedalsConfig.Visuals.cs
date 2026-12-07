@@ -1,12 +1,14 @@
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 public partial class MainForm
 {
-    enum ButtonGlyph { None, Settings, Info, Warning, Reset, Save, Crosshair, Gauge, Link, Pedal }
+    internal enum ButtonGlyph { None, Settings, Info, Warning, Reset, Save, Crosshair, Gauge, Link, Pedal, Trash,
+        Minimize, Maximize, Restore, Close }
 
     static void DrawButtonCaption(Graphics g, Rectangle bounds, string text, Font font, Color color, ButtonGlyph glyph)
     {
@@ -14,9 +16,15 @@ public partial class MainForm
             TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding;
         if (glyph != ButtonGlyph.None)
         {
+            int mark = Pixels(g.DpiX, 16);
+            if (text.Length == 0)
+            {
+                DrawButtonGlyph(g, bounds.Left + (bounds.Width - mark) / 2,
+                    bounds.Top + (bounds.Height - mark) / 2, mark, color, glyph);
+                return;
+            }
             int textWidth = TextRenderer.MeasureText(g, text, font, new Size(32767, bounds.Height),
                 TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
-            int mark = Pixels(g.DpiX, 16);
             int gap = Pixels(g.DpiX, 6);
             if (textWidth + mark + 2 * gap <= bounds.Width)
             {
@@ -63,10 +71,36 @@ public partial class MainForm
                     g.DrawLines(pen, new[] { new PointF(13, 1), new PointF(13.5f, 5), new PointF(9.5f, 5) });
                     break;
                 case ButtonGlyph.Save:
+                    pen.LineJoin = LineJoin.Round;
                     g.DrawPolygon(pen, new[] { new PointF(2, 1), new PointF(11, 1), new PointF(14, 4),
                         new PointF(14, 15), new PointF(2, 15) });
                     g.DrawRectangle(pen, 5, 1, 5, 5);
                     g.DrawRectangle(pen, 5, 9, 6, 6);
+                    break;
+                case ButtonGlyph.Trash:
+                    pen.LineJoin = LineJoin.Round;
+                    g.DrawLine(pen, 1.5f, 4, 14.5f, 4);
+                    g.DrawLines(pen, new[] { new PointF(5.5f, 4), new PointF(6, 1.5f),
+                        new PointF(10, 1.5f), new PointF(10.5f, 4) });
+                    g.DrawLines(pen, new[] { new PointF(3, 4), new PointF(4, 14.5f),
+                        new PointF(12, 14.5f), new PointF(13, 4) });
+                    g.DrawLine(pen, 6.5f, 7, 6.5f, 11.5f);
+                    g.DrawLine(pen, 9.5f, 7, 9.5f, 11.5f);
+                    break;
+                case ButtonGlyph.Minimize:
+                    g.DrawLine(pen, 3, 10, 13, 10);
+                    break;
+                case ButtonGlyph.Maximize:
+                    g.DrawRectangle(pen, 3, 3, 10, 10);
+                    break;
+                case ButtonGlyph.Restore:
+                    g.DrawLines(pen, new[] { new PointF(5, 5), new PointF(5, 2),
+                        new PointF(14, 2), new PointF(14, 11), new PointF(11, 11) });
+                    g.DrawRectangle(pen, 2, 5, 9, 9);
+                    break;
+                case ButtonGlyph.Close:
+                    g.DrawLine(pen, 3, 3, 13, 13);
+                    g.DrawLine(pen, 3, 13, 13, 3);
                     break;
                 case ButtonGlyph.Crosshair:
                     g.DrawEllipse(pen, 3, 3, 10, 10);
@@ -110,6 +144,179 @@ public partial class MainForm
     [DllImport("dwmapi.dll")]
     static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
 
+    [DllImport("user32.dll")]
+    static extern bool IsZoomed(IntPtr window);
+
+    [DllImport("user32.dll")]
+    static extern bool IsIconic(IntPtr window);
+
+    [DllImport("user32.dll")]
+    static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+
+    const int WmNcCalcSize = 0x0083;
+    const int WmNcHitTest = 0x0084;
+    const int WmNcActivate = 0x0086;
+    const int WmWindowPosChanged = 0x0047;
+    const int WmSysCommand = 0x0112;
+    const int ScMinimize = 0xF020, ScMaximize = 0xF030, ScRestore = 0xF120;
+    const int CaptionHeight = 32;
+    Size normalWindowSize;
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var parameters = base.CreateParams;
+            // WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
+            parameters.Style |= 0x00040000 | 0x00080000 | 0x00020000 | 0x00010000;
+            return parameters;
+        }
+    }
+
+    sealed class WindowCaption : Panel
+    {
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WmNcHitTest)
+                m.Result = new IntPtr(-1); // HTTRANSPARENT: let the form handle dragging.
+            else
+                base.WndProc(ref m);
+        }
+    }
+
+    Panel BuildWindowCaption()
+    {
+        var caption = new WindowCaption { Dock = DockStyle.Top, Height = CaptionHeight, BackColor = Bg };
+        caption.Paint += (s, e) =>
+        {
+            int mark = Pixels(e.Graphics.DpiX, 18), x = Pixels(e.Graphics.DpiX, 12);
+            if (headerImage != null)
+            {
+                e.Graphics.DrawImage(headerImage, x, (caption.Height - mark) / 2, mark, mark);
+                x += mark + Pixels(e.Graphics.DpiX, 7);
+            }
+            TextRenderer.DrawText(e.Graphics, Text, caption.Font,
+                new Rectangle(x, 0, caption.Width - x, caption.Height), Fg,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+        };
+        var buttons = new FlowLayoutPanel { Dock = DockStyle.Right, Width = 117, WrapContents = false,
+            BackColor = Color.Transparent, Padding = new Padding(0, 3, 5, 0) };
+        caption.Controls.Add(buttons);
+        var minimize = CaptionButton(ButtonGlyph.Minimize, "Свернуть");
+        var maximize = CaptionButton(ButtonGlyph.Maximize, "Развернуть");
+        var close = CaptionButton(ButtonGlyph.Close, "Закрыть");
+        // Defer the system command: sending WM_SYSCOMMAND re-entrantly from the
+        // Click handler (inside WM_LBUTTONUP dispatch) is discarded by the
+        // system, so real mouse clicks did nothing while PerformClick() worked.
+        minimize.Click += (s, e) => BeginInvoke((Action)(() =>
+            SendMessage(Handle, WmSysCommand, new IntPtr(ScMinimize), IntPtr.Zero)));
+        maximize.Click += (s, e) => BeginInvoke((Action)(() => SendMessage(Handle, WmSysCommand,
+            new IntPtr(WindowState == FormWindowState.Maximized ? ScRestore : ScMaximize), IntPtr.Zero)));
+        close.Click += (s, e) => Close();
+        Resize += (s, e) =>
+        {
+            var glyph = WindowState == FormWindowState.Maximized ? ButtonGlyph.Restore : ButtonGlyph.Maximize;
+            if (maximize.Glyph == glyph) return;
+            maximize.Glyph = glyph;
+            maximize.AccessibleName = glyph == ButtonGlyph.Restore ? "Восстановить размер" : "Развернуть";
+            maximize.Invalidate();
+        };
+        buttons.Controls.AddRange(new Control[] { minimize, maximize, close });
+        return caption;
+    }
+
+    static RaceButton CaptionButton(ButtonGlyph glyph, string name)
+    {
+        return new RaceButton(false)
+        {
+            Glyph = glyph, AccessibleName = name, Size = new Size(36, 27),
+            Margin = new Padding(0, 0, 1, 0), TabStop = false
+        };
+    }
+
+    bool HandleMainWindowFrame(ref Message m)
+    {
+        if (m.Msg == WmNcActivate && !IsIconic(m.HWnd))
+        {
+            // Keep normal activation, but do not repaint the native sizing
+            // frame over the client area that already draws our caption.
+            m.LParam = new IntPtr(-1);
+            base.WndProc(ref m);
+            return true;
+        }
+        if (m.Msg == WmSysCommand)
+        {
+            int command = (int)(m.WParam.ToInt64() & 0xfff0);
+            if (WindowState == FormWindowState.Normal && (command == ScMinimize || command == ScMaximize))
+                normalWindowSize = Size;
+            if (command == ScRestore && !normalWindowSize.IsEmpty)
+            {
+                Size restored = normalWindowSize;
+                base.WndProc(ref m);
+                if (WindowState == FormWindowState.Normal)
+                {
+                    normalWindowSize = Size.Empty;
+                    if (Size != restored) Size = restored;
+                }
+                return true;
+            }
+        }
+        if (m.Msg == WmWindowPosChanged)
+        {
+            FormWindowState previous = WindowState;
+            if (normalWindowSize.IsEmpty && previous == FormWindowState.Normal && (IsZoomed(m.HWnd) || IsIconic(m.HWnd)))
+                normalWindowSize = Size;
+            base.WndProc(ref m);
+            if (previous != FormWindowState.Normal && WindowState == FormWindowState.Normal && !normalWindowSize.IsEmpty)
+            {
+                Size restored = normalWindowSize;
+                normalWindowSize = Size.Empty;
+                // Apply after WinForms has finished restoring the saved bounds;
+                // it can otherwise add the invisible native frame a second time.
+                BeginInvoke((Action)(() =>
+                {
+                    if (WindowState == FormWindowState.Normal && Size != restored)
+                        Size = restored;
+                }));
+            }
+            return true;
+        }
+        // Keep the native resizable-window style and system menu, but allocate
+        // the visible title area to our client controls.
+        if (m.Msg == WmNcCalcSize && m.LParam != IntPtr.Zero)
+        {
+            if (IsZoomed(m.HWnd))
+            {
+                var proposed = Rectangle.FromLTRB(Marshal.ReadInt32(m.LParam, 0), Marshal.ReadInt32(m.LParam, 4),
+                    Marshal.ReadInt32(m.LParam, 8), Marshal.ReadInt32(m.LParam, 12));
+                var visible = Rectangle.Intersect(proposed, Screen.FromRectangle(proposed).WorkingArea);
+                if (!visible.IsEmpty)
+                {
+                    Marshal.WriteInt32(m.LParam, 0, visible.Left);
+                    Marshal.WriteInt32(m.LParam, 4, visible.Top);
+                    Marshal.WriteInt32(m.LParam, 8, visible.Right);
+                    Marshal.WriteInt32(m.LParam, 12, visible.Bottom);
+                }
+            }
+            m.Result = IntPtr.Zero;
+            return true;
+        }
+        if (m.Msg != WmNcHitTest) return false;
+        int coordinates = unchecked((int)m.LParam.ToInt64());
+        Point point = PointToClient(new Point((short)coordinates, (short)(coordinates >> 16)));
+        if (!ClientRectangle.Contains(point)) return false;
+        int edge = Pixels(GraphDpi, 5);
+        if (WindowState == FormWindowState.Normal)
+        {
+            bool left = point.X < edge, right = point.X >= ClientSize.Width - edge;
+            if (point.Y < edge) { m.Result = new IntPtr(left ? 13 : right ? 14 : 12); return true; }
+            if (point.Y >= ClientSize.Height - edge) { m.Result = new IntPtr(left ? 16 : right ? 17 : 15); return true; }
+            if (left || right) { m.Result = new IntPtr(left ? 10 : 11); return true; }
+        }
+        m.Result = new IntPtr(point.Y < Pixels(GraphDpi, CaptionHeight) ? 2 : 1); // HTCAPTION / HTCLIENT.
+        return true;
+    }
+
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
@@ -122,6 +329,14 @@ public partial class MainForm
         }
         catch (DllNotFoundException) { }
         catch (EntryPointNotFoundException) { }
+        int captionColor = 0x2B2B2B; // COLORREF: dark grey.
+        try { DwmSetWindowAttribute(Handle, 35, ref captionColor, sizeof(int)); }
+        catch (DllNotFoundException) { }
+        catch (EntryPointNotFoundException) { }
+        int borderColor = 0x2B2B2B;
+        try { DwmSetWindowAttribute(Handle, 34, ref borderColor, sizeof(int)); }
+        catch (DllNotFoundException) { }
+        catch (EntryPointNotFoundException) { }
     }
 
     static int Pixels(float dpi, int logical)
@@ -129,7 +344,7 @@ public partial class MainForm
         return Math.Max(1, (int)Math.Round(logical * dpi / 96f));
     }
 
-    static void PaintSurface(Graphics g, Rectangle bounds, Color accent, bool stripe)
+    static void PaintSurface(Graphics g, Rectangle bounds)
     {
         if (bounds.Width < 3 || bounds.Height < 3) return;
         bounds.Width--;
@@ -140,26 +355,97 @@ public partial class MainForm
         using (var border = new Pen(Border))
         {
             g.FillPath(surface, path);
-            if (stripe && !HC)
-            {
-                float width = Math.Min(bounds.Width, Pixels(g.DpiX, 43));
-                using (var edge = new LinearGradientBrush(
-                    new RectangleF(bounds.X, bounds.Y, width, bounds.Height), accent,
-                    Color.FromArgb(0, accent), 0f))
-                {
-                    edge.InterpolationColors = new ColorBlend
-                    {
-                        Colors = new[] { accent, accent, Color.FromArgb(62, accent), Color.FromArgb(0, accent), Color.FromArgb(0, accent) },
-                        Positions = new[] { 0f, .19f, .29f, .85f, 1f }
-                    };
-                    edge.WrapMode = WrapMode.TileFlipX;
-                    var state = g.Save();
-                    g.SetClip(new RectangleF(bounds.X, bounds.Y, width, bounds.Height), CombineMode.Intersect);
-                    g.FillPath(edge, path);
-                    g.Restore(state);
-                }
-            }
             g.DrawPath(border, path);
+        }
+    }
+
+    static readonly Color PedalSurface = Color.FromArgb(7, 15, 20);
+
+    static float SmoothCoverage(float value)
+    {
+        float t = Math.Max(0f, Math.Min(1f, value));
+        return t * t * (3f - 2f * t);
+    }
+
+    static Color MixColor(Color surface, Color light, float amount)
+    {
+        return Color.FromArgb(
+            surface.R + (int)Math.Round((light.R - surface.R) * amount),
+            surface.G + (int)Math.Round((light.G - surface.G) * amount),
+            surface.B + (int)Math.Round((light.B - surface.B) * amount));
+    }
+
+    static Bitmap CreatePedalBackground(Size size, float dpi, Color accent, Color surround, bool highContrast)
+    {
+        Color surface = highContrast ? SystemColors.Control : PedalSurface;
+        Color border = highContrast ? SystemColors.ControlText : Border;
+        if (highContrast) surround = SystemColors.Window;
+        float scale = dpi / 96f;
+        float halfWidth = size.Width / 2f, halfHeight = size.Height / 2f;
+        float inset = Math.Min(8f * scale, Math.Min(halfWidth, halfHeight) / 2f);
+        float radius = Math.Min(18f * scale, Math.Min(halfWidth, halfHeight) - inset);
+        float branchLength = Math.Min(halfWidth * 1.2f, 270f * scale);
+        int[] pixels = new int[size.Width * size.Height];
+        var leftWeights = new float[size.Width];
+        var branchWeights = new float[size.Width];
+        for (int x = 0; x < size.Width; x++)
+        {
+            leftWeights[x] = SmoothCoverage(1f - (x + .5f - inset) / (42f * scale));
+            branchWeights[x] = SmoothCoverage(1f - (x + .5f - inset) / branchLength);
+        }
+
+        // One signed distance field follows the straight edges and the rounded
+        // corners. Compose the halo, face and fine border onto the window color
+        // before drawing any child controls.
+        for (int y = 0; y < size.Height; y++)
+        {
+            float edgeY = Math.Min(y + .5f, size.Height - y - .5f);
+            float cornerY = inset + radius - edgeY;
+            float branch = SmoothCoverage(1f - (edgeY - inset) / (28f * scale));
+            float rimStrength = .55f + .37f * SmoothCoverage(1f - edgeY / (halfHeight * .66f));
+            float depth = y / (float)size.Height;
+            Color face = highContrast ? surface : MixColor(surface, PanelBg,
+                .42f * SmoothCoverage(1f - depth * 3.5f) + .12f * SmoothCoverage((depth - .64f) * 2.8f));
+            int offset = y * size.Width;
+            for (int x = 0; x < size.Width; x++)
+            {
+                float cornerX = Math.Abs(x + .5f - halfWidth) - halfWidth + inset + radius;
+                float distance = Math.Max(cornerX, cornerY) - radius;
+                if (cornerX > 0f && cornerY > 0f)
+                    distance = (float)Math.Sqrt(cornerX * cornerX + cornerY * cornerY) - radius;
+
+                Color pixel = distance < -.5f ? face : MixColor(surround, face, SmoothCoverage(.5f - distance));
+                float outline = SmoothCoverage(1.3f - Math.Abs(distance) / scale);
+                if (outline > 0f)
+                    pixel = MixColor(pixel, border, outline * .75f);
+                if (!highContrast && !accent.IsEmpty && x + .5f < inset + branchLength)
+                {
+                    float left = leftWeights[x];
+                    float aroundCorner = left * rimStrength + (1f - left) * branch * branchWeights[x] * .52f;
+                    float falloff = distance < 0f ? 18f * scale : inset;
+                    float glow = aroundCorner * SmoothCoverage(1f - Math.Abs(distance) / falloff);
+                    if (glow > 0f) pixel = MixColor(pixel, accent, glow);
+                }
+                pixels[offset + x] = pixel.ToArgb();
+            }
+        }
+
+        var bitmap = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppRgb);
+        try
+        {
+            var data = bitmap.LockBits(new Rectangle(Point.Empty, size), ImageLockMode.WriteOnly, bitmap.PixelFormat);
+            try
+            {
+                for (int y = 0; y < size.Height; y++)
+                    Marshal.Copy(pixels, y * size.Width, IntPtr.Add(data.Scan0, y * data.Stride), size.Width);
+            }
+            finally { bitmap.UnlockBits(data); }
+            return bitmap;
+        }
+        catch
+        {
+            bitmap.Dispose();
+            throw;
         }
     }
 
@@ -301,6 +587,7 @@ public partial class MainForm
         int openingIndex;
 
         public int CommittedIndex { get { return choosing ? openingIndex : SelectedIndex; } }
+        public bool PresetField { get; set; }
 
         public RaceComboBox()
         {
@@ -314,7 +601,14 @@ public partial class MainForm
         protected override void OnFontChanged(EventArgs e)
         {
             base.OnFontChanged(e);
-            if (!HC) ItemHeight = Font.Height + Pixels(GraphDpi, 8);
+            if (!HC && !PresetField) ItemHeight = Font.Height + Pixels(GraphDpi, 8);
+        }
+
+        public void FitPresetField(int targetHeight)
+        {
+            if (HC) return;
+            int height = targetHeight - 2 * SystemInformation.FixedFrameBorderSize.Height;
+            if (height > 0 && ItemHeight != height) ItemHeight = height;
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -471,7 +765,8 @@ public partial class MainForm
                     InvokePaint(Parent, parentPaint);
                 }
                 g.Restore(state);
-                bounds.Inflate(-1, -1);
+                int inset = PresetField ? Pixels(GraphDpi, 2) : 1;
+                bounds.Inflate(-inset, -inset);
                 if (bounds.Width <= 0 || bounds.Height <= 0)
                 {
                     buffer.Render(dc);
@@ -479,8 +774,11 @@ public partial class MainForm
                 }
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 Color surface = Enabled ? (hover || DroppedDown ? ButtonBg : GraphBg) : Bg;
-                using (var path = RoundedRect(bounds, Pixels(GraphDpi, 6)))
-                using (var fill = new SolidBrush(surface))
+                using (var path = RoundedRect(bounds, Pixels(GraphDpi, PresetField ? 8 : 6)))
+                using (Brush fill = PresetField
+                    ? (Brush)new LinearGradientBrush(bounds, Enabled && (hover || DroppedDown)
+                        ? ButtonHover : ButtonBg, PedalSurface, 90f)
+                    : new SolidBrush(surface))
                 using (var border = new Pen(Enabled && Focused ? Fg : Border))
                 {
                     g.FillPath(fill, path);

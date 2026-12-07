@@ -11,6 +11,47 @@ public partial class MainForm
         protected override bool ShowWithoutActivation { get { return true; } }
     }
 
+    const int WmSetRedraw = 0x000B;
+
+    // E13.2 (rev3): после «Отмены» калибровки владелец не должен показать
+    // промежуточный кадр. Прошивка восстанавливает baseline только после
+    // CAL*_CANCEL; до этого момента окно остаётся замороженным и открывается
+    // один раз уже в восстановленном состоянии. Таймер — страховка от
+    // зависания, если контроллер не ответит (штатный таймаут ответа 1000 мс).
+    bool repaintHeldAfterCancel;
+    Timer repaintHoldTimer;
+
+    void HoldRepaintAfterCalibrationCancel()
+    {
+        if (!IsHandleCreated || IsDisposed) return;
+        repaintHeldAfterCancel = true;
+        if (repaintHoldTimer == null)
+        {
+            repaintHoldTimer = new Timer { Interval = 1000 };
+            repaintHoldTimer.Tick += (s, e) => ResumeOwnerRepaint();
+        }
+        repaintHoldTimer.Stop();
+        repaintHoldTimer.Start();
+    }
+
+    // Освобождает заморозку, если она была выставлена отменой калибровки.
+    internal void ResumeOwnerRepaint()
+    {
+        if (!repaintHeldAfterCancel) return;
+        ForceOwnerRepaint();
+    }
+
+    // Безусловно снимает заморозку и перерисовывает владельца одним кадром.
+    internal void ForceOwnerRepaint()
+    {
+        if (repaintHoldTimer != null) repaintHoldTimer.Stop();
+        repaintHeldAfterCancel = false;
+        if (IsDisposed || !IsHandleCreated) return;
+        SendMessage(Handle, WmSetRedraw, (IntPtr)1, IntPtr.Zero);
+        Invalidate(true);
+        Update();
+    }
+
     DialogResult ShowOwnedDialog(Form dialog, Form owner = null)
     {
         owner = owner ?? this;
@@ -26,7 +67,39 @@ public partial class MainForm
         })
         {
             shade.Show(owner);
-            return dialog.ShowDialog(owner);
+            // Пока модальное окно и затемнение открыты, владелец не перерисовывается:
+            // иначе его фон/контролы успевают мигнуть под полупрозрачным overlay.
+            // После закрытия владелец отрисовывается один раз — до снятия затемнения.
+            bool freeze = owner.IsHandleCreated;
+            if (freeze) SendMessage(owner.Handle, WmSetRedraw, IntPtr.Zero, IntPtr.Zero);
+            try
+            {
+                return dialog.ShowDialog(owner);
+            }
+            finally
+            {
+                if (freeze)
+                {
+                    var main = owner as MainForm;
+                    var calibration = dialog as CalibrationDialogBase;
+                    if (main != null && calibration != null && calibration.CancelSentOnClose)
+                    {
+                        // Отмена уже отправлена; сначала дожидаемся восстановления
+                        // baseline, чтобы не показать кадр с прежними значениями.
+                        main.HoldRepaintAfterCalibrationCancel();
+                    }
+                    else if (main != null)
+                    {
+                        main.ForceOwnerRepaint();
+                    }
+                    else
+                    {
+                        SendMessage(owner.Handle, WmSetRedraw, (IntPtr)1, IntPtr.Zero);
+                        owner.Invalidate(true);
+                        owner.Update();
+                    }
+                }
+            }
         }
     }
 
@@ -411,7 +484,7 @@ public partial class MainForm
             details.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 49));
             details.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 51));
             AddAboutDetail(details, 0, "Контроллер:", "STM32F103 Blue Pill");
-            AddAboutDetail(details, 1, "Прошивка:", "1.1");
+            AddAboutDetail(details, 1, "Прошивка:", "2.0.0");
             AddAboutDetail(details, 2, "Протокол:", "Racing Pedals " + ProtocolVersion);
             AddAboutDetail(details, 3, "Подключение:", "USB Virtual COM");
             AddAboutDetail(details, 4, "Версия приложения:", AppVersion);
@@ -463,5 +536,265 @@ public partial class MainForm
         content.TextAlign = ContentAlignment.MiddleLeft;
         details.Controls.Add(label, 0, row);
         details.Controls.Add(content, 1, row);
+    }
+
+    // ============================================================
+    //  E9.1: Диалоги калибровки нуля и максимума
+    // ============================================================
+
+    // Компактный горизонтальный индикатор (тонкая полоса акцентного цвета).
+    internal sealed class CalBar : Panel
+    {
+        public Color Fill { get; set; }
+        int current;
+        public int Value
+        {
+            get { return current; }
+            set { int v = Math.Max(0, Math.Min(100, value)); if (v == current) return; current = v; Invalidate(); }
+        }
+        public CalBar()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            BackColor = Color.Transparent;
+            MinimumSize = new Size(0, 12);
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            int h = Math.Min(Height - 2, Math.Max(8, Pixels(g.DpiX, 15)));
+            int top = (Height - h) / 2;
+            var track = new Rectangle(0, top, Width - 1, h);
+            using (var shape = RoundedRect(track, h / 2))
+            using (var bg = new SolidBrush(GraphBg))
+            using (var outline = new Pen(Border))
+            {
+                g.FillPath(bg, shape);
+                g.DrawPath(outline, shape);
+            }
+            int w = (int)Math.Round((Width - 2) * current / 100.0);
+            if (w > 0)
+            {
+                var fill = new Rectangle(1, top + 1, Math.Max(1, w), h - 2);
+                using (var shape = RoundedRect(fill, (h - 2) / 2))
+                using (var br = new SolidBrush(Fill))
+                    g.FillPath(br, shape);
+            }
+        }
+    }
+
+    // E13.2: окна нуля и максимума — общее оформление в CalibrationDialogBase
+    // (PedalsConfig.CalibrationUi.cs); здесь только автомат состояний и транзакции.
+    sealed class CalibrateZeroDialog : CalibrationDialogBase
+    {
+        enum Stage { Ready, Collecting, Committing, Preview, Saved, Error }
+
+        Stage stage = Stage.Ready;
+        int candidateZeroVal, candidateSpanVal;
+
+        public CalibrateZeroDialog(MainForm owner, bool isGas)
+            : base(owner, isGas, false, ButtonGlyph.Crosshair, "Калибровка нуля " + (isGas ? "газа" : "тормоза"))
+        {
+            lblReadyCaption.Text = "";
+            lblReadyInstruction.Text = "Будет измерено значение педали в состоянии покоя.\r\nПолностью отпустите педаль и уберите ногу.";
+            lblReadyStage.Text = "";
+            previewTitle = "Измерение выполнено!";
+
+            FormClosed += (s, e) =>
+            {
+                if (!SuppressCancel && stage != Stage.Ready && stage != Stage.Saved &&
+                    owner.IsHandleCreated && !owner.IsDisposed &&
+                    owner.connection != null && !owner.connection.Closing)
+                    CancelSentOnClose = owner.SendChange(owner.CalibrationAttemptCommand("CAL0_CANCEL", isGas));
+            };
+        }
+
+        protected override bool PreviewLocked { get { return stage == Stage.Preview || stage == Stage.Saved; } }
+        protected override bool IsMax { get { return false; } }
+
+        // R4/M4: Collecting — только по ACK (ConfirmStarted), не по клику.
+        protected override void OnStartClicked()
+        {
+            owner.SendChange(owner.CalibrationStartCommand(true, isGas));
+        }
+
+        protected override void OnRetryClicked()
+        {
+            owner.SendChange(owner.CalibrationAttemptCommand("CAL0_RETRY", isGas));
+        }
+
+        internal void ConfirmStarted()
+        {
+            if (InvokeRequired) { BeginInvoke(new Action(ConfirmStarted)); return; }
+            stage = Stage.Collecting;
+            EnterMeasuring();
+        }
+
+        protected override void OnSaveClicked()
+        {
+            owner.SendChange(owner.CalibrationSaveCommand(true, isGas, candidateZeroVal, candidateSpanVal));
+        }
+
+        internal void ShowCandidate(int candidateZero, int candidateSpan, uint attemptId)
+        {
+            if (InvokeRequired) { BeginInvoke(new Action<int, int, uint>(ShowCandidate), candidateZero, candidateSpan, attemptId); return; }
+            // E14.2 (§2.4): повторная сверка попытки внутри отложенного callback.
+            if (owner.connection == null || owner.connection.ConfirmedAttempt != attemptId) return;
+            // M4 (reaudit): COMMIT допустим только из Collecting — повторный
+            // CANDIDATE вне фазы (Error/Preview/Ready) новый COMMIT не шлёт.
+            if (stage != Stage.Collecting) return;
+            candidateZeroVal = candidateZero;
+            candidateSpanVal = candidateSpan;
+            stage = Stage.Committing;
+            EnterCommitting(); // E9.1: после корректного кандидата автоматически COMMIT (RAM-preview)
+            owner.SendChange(owner.CalibrationAttemptCommand("CAL0_COMMIT", isGas));
+        }
+
+        internal void ShowPreview()
+        {
+            if (InvokeRequired) { BeginInvoke(new Action(ShowPreview)); return; }
+            stage = Stage.Preview;
+            EnterPreview();
+        }
+
+        internal void ShowSaveResult(bool saved)
+        {
+            if (InvokeRequired) { BeginInvoke(new Action<bool>(ShowSaveResult), saved); return; }
+            stage = saved ? Stage.Saved : Stage.Preview;
+            EnterSaved(saved);
+            if (saved)
+            {
+                heartbeatTimer.Stop();
+                var close = new Timer { Interval = 1300 };
+                close.Tick += (s, e) =>
+                {
+                    close.Stop();
+                    close.Dispose();
+                    if (!IsDisposed) DialogResult = DialogResult.OK;
+                };
+                close.Start();
+            }
+        }
+
+        internal void ShowSaveRefusedProven()
+        {
+            if (InvokeRequired) { BeginInvoke(new Action(ShowSaveRefusedProven)); return; }
+            stage = Stage.Preview;
+            EnterSavedRefusedProven();
+        }
+
+        internal void ShowError(string error)
+        {
+            if (InvokeRequired) { BeginInvoke(new Action<string>(ShowError), error); return; }
+            stage = Stage.Error;
+            EnterError();
+        }
+    }
+
+    sealed class CalibrateMaxDialog : CalibrationDialogBase
+    {
+        enum Stage { Ready, Collecting, Committing, Preview, Saved, Error }
+
+        Stage stage = Stage.Ready;
+        int candidateZeroVal, candidateSpanVal;
+
+        public CalibrateMaxDialog(MainForm owner, bool isGas)
+            : base(owner, isGas, isGas, ButtonGlyph.Gauge, "Калибровка максимума " + (isGas ? "газа" : "тормоза"))
+        {
+            lblReadyCaption.Text = "";
+            lblReadyInstruction.Text = isMulti
+                ? "Для калибровки потребуется 5 полных нажатий педали."
+                : "Для калибровки потребуется одно полное нажатие педали.";
+            lblReadyStage.Text = "";
+
+            FormClosed += (s, e) =>
+            {
+                if (!SuppressCancel && stage != Stage.Ready && stage != Stage.Saved &&
+                    owner.IsHandleCreated && !owner.IsDisposed &&
+                    owner.connection != null && !owner.connection.Closing)
+                    CancelSentOnClose = owner.SendChange(owner.CalibrationAttemptCommand("CALMAX_CANCEL", isGas));
+            };
+        }
+
+        protected override bool PreviewLocked { get { return stage == Stage.Preview || stage == Stage.Saved; } }
+        protected override bool IsMax { get { return true; } }
+
+        // R4/M4: Collecting — только по ACK (ConfirmStarted), не по клику.
+        protected override void OnStartClicked()
+        {
+            owner.SendChange(owner.CalibrationStartCommand(false, isGas));
+        }
+
+        protected override void OnRetryClicked()
+        {
+            owner.SendChange(owner.CalibrationAttemptCommand("CALMAX_RETRY", isGas));
+        }
+
+        internal void ConfirmStarted()
+        {
+            if (InvokeRequired) { BeginInvoke(new Action(ConfirmStarted)); return; }
+            stage = Stage.Collecting;
+            EnterMeasuring();
+        }
+
+        protected override void OnSaveClicked()
+        {
+            owner.SendChange(owner.CalibrationSaveCommand(false, isGas, candidateZeroVal, candidateSpanVal));
+        }
+
+        internal void ShowCandidate(int candidateZero, int candidateSpan, uint attemptId)
+        {
+            if (InvokeRequired) { BeginInvoke(new Action<int, int, uint>(ShowCandidate), candidateZero, candidateSpan, attemptId); return; }
+            if (owner.connection == null || owner.connection.ConfirmedAttempt != attemptId) return;
+            // M4 (reaudit): COMMIT допустим только из Collecting — повторный
+            // CANDIDATE вне фазы (Error/Preview/Ready) новый COMMIT не шлёт.
+            if (stage != Stage.Collecting) return;
+            candidateZeroVal = candidateZero;
+            candidateSpanVal = candidateSpan;
+            stage = Stage.Committing;
+            EnterCommitting(); // E9.1: после корректного кандидата автоматически COMMIT (RAM-preview)
+            owner.SendChange(owner.CalibrationAttemptCommand("CALMAX_COMMIT", isGas));
+        }
+
+        internal void ShowPreview()
+        {
+            if (InvokeRequired) { BeginInvoke(new Action(ShowPreview)); return; }
+            stage = Stage.Preview;
+            EnterPreview();
+        }
+
+        internal void ShowSaveResult(bool saved)
+        {
+            if (InvokeRequired) { BeginInvoke(new Action<bool>(ShowSaveResult), saved); return; }
+            stage = saved ? Stage.Saved : Stage.Preview;
+            EnterSaved(saved);
+            if (saved)
+            {
+                heartbeatTimer.Stop();
+                var close = new Timer { Interval = 1300 };
+                close.Tick += (s, e) =>
+                {
+                    close.Stop();
+                    close.Dispose();
+                    if (!IsDisposed) DialogResult = DialogResult.OK;
+                };
+                close.Start();
+            }
+        }
+
+        internal void ShowSaveRefusedProven()
+        {
+            if (InvokeRequired) { BeginInvoke(new Action(ShowSaveRefusedProven)); return; }
+            stage = Stage.Preview;
+            EnterSavedRefusedProven();
+        }
+
+        internal void ShowError(string error)
+        {
+            if (InvokeRequired) { BeginInvoke(new Action<string>(ShowError), error); return; }
+            stage = Stage.Error;
+            EnterError();
+        }
     }
 }

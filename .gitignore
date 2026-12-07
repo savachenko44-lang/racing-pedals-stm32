@@ -1,26 +1,46 @@
-# Готовый бинарник — собирается из исходника PedalsConfig.cs
+# Built applications and test executables (release binaries are published as release assets)
 *.exe
 
-# Личные пресеты пользователя
+# Personal user presets (created by the application)
 curves.txt
 curves-v2.txt
 curves-brake.txt
 curves-throttle.txt
 
-# Артефакты сборки и кэш
+# Build outputs and caches
 build/
 __pycache__/
 *.pyc
 *.tmp
 *.bak
+*.partial
 
-# Сторонний справочный материал
-moza-r3-pedal-sensitivity-issue-pc-side-*.webp
+# Temporary working dumps from development sessions
+_diff*.txt
+_cur_diff*.txt
+_initial_diff.txt
+_head_*.cs
+*_output.txt
+*.log
+pedals_diag.on
 
-# Локальные рабочие документы и граф — в публикацию не входят
+# Local archives and scratch folders
+*.rar
+tools/diagnostics/artifacts/
+tools/calibration_demo/
+Recordings/
+
+# Environment files
+.env
+.env.*
+
+# Local working documents and knowledge graph (not part of the public tree)
 PROGRESS.md
 IMPLEMENTATION_PLAN.md
 graphify-out/
 
-# Промежуточные макеты дизайна; для сборки нужен только app_icon.png
+# Third-party reference material kept locally only
+moza-r3-pedal-sensitivity-issue-pc-side-*.webp
+
+# Intermediate design mockups; only the icon resource is needed for the build
 design/v1.2/*_window.png.png

@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 620" width="960" height="620" font-family="Segoe UI, Arial, sans-serif">
+<rect x="0" y="0" width="960" height="620" fill="#f8fafc"/>
+<text x="480" y="34" text-anchor="middle" font-size="22" font-weight="600" fill="#0f172a">Racing Pedals — wiring diagram</text>
+<rect x="20" y="265" width="135" height="70" rx="12" fill="#f1f5f9" stroke="#64748b" stroke-width="2"/>
+<text x="87" y="297" text-anchor="middle" font-size="16" font-weight="600" fill="#0f172a">Computer</text>
+<text x="87" y="320" text-anchor="middle" font-size="13" fill="#475569">USB</text>
+<path d="M155 300 H162 V545 H480 V480" fill="none" stroke="#334155" stroke-width="2.5"/>
+<text x="168" y="435" font-size="13" font-weight="600" fill="#334155">USB</text>
+<rect x="380" y="140" width="200" height="340" rx="14" fill="#ede9fe" stroke="#7c3aed" stroke-width="2.5"/>
+<text x="480" y="170" text-anchor="middle" font-size="17" font-weight="700" fill="#312e81">STM32F103C8T6</text>
+<text x="480" y="192" text-anchor="middle" font-size="14" fill="#3730a3">Blue Pill</text>
+<text x="390" y="205" text-anchor="start" font-size="14" font-weight="600" fill="#0f172a">PB8</text>
+<text x="390" y="250" text-anchor="start" font-size="14" font-weight="600" fill="#0f172a">PA1</text>
+<text x="390" y="345" text-anchor="start" font-size="14" font-weight="600" fill="#0f172a">5V</text>
+<text x="390" y="390" text-anchor="start" font-size="14" font-weight="600" fill="#0f172a">GND</text>
+<text x="570" y="205" text-anchor="end" font-size="14" font-weight="600" fill="#0f172a">PB9</text>
+<text x="570" y="250" text-anchor="end" font-size="14" font-weight="600" fill="#0f172a">PA3</text>
+<text x="570" y="345" text-anchor="end" font-size="14" font-weight="600" fill="#0f172a">5V</text>
+<text x="570" y="390" text-anchor="end" font-size="14" font-weight="600" fill="#0f172a">GND</text>
+<text x="480" y="468" text-anchor="middle" font-size="12" fill="#475569">USB (bottom)</text>
+<rect x="170" y="70" width="170" height="150" rx="12" fill="#d1fae5" stroke="#059669" stroke-width="2"/>
+<text x="255" y="94" text-anchor="middle" font-size="16" font-weight="700" fill="#064e3b">HX711 Mini</text>
+<text x="255" y="114" text-anchor="middle" font-size="14" fill="#047857">Brake</text>
+<rect x="217" y="124" width="76" height="20" rx="10" fill="#ffffff" stroke="#059669"/>
+<text x="255" y="138" text-anchor="middle" font-size="12" font-weight="700" fill="#047857">80 SPS</text>
+<text x="292" y="158" font-size="13" font-weight="600" fill="#0f172a">DT</text>
+<text x="292" y="178" font-size="13" font-weight="600" fill="#0f172a">SCK</text>
+<text x="292" y="198" font-size="13" font-weight="600" fill="#0f172a">VCC</text>
+<text x="292" y="218" font-size="13" font-weight="600" fill="#0f172a">GND</text>
+<rect x="620" y="70" width="170" height="150" rx="12" fill="#d1fae5" stroke="#059669" stroke-width="2"/>
+<text x="705" y="94" text-anchor="middle" font-size="16" font-weight="700" fill="#064e3b">HX711 Mini</text>
+<text x="705" y="114" text-anchor="middle" font-size="14" fill="#047857">Throttle</text>
+<rect x="667" y="124" width="76" height="20" rx="10" fill="#ffffff" stroke="#059669"/>
+<text x="705" y="138" text-anchor="middle" font-size="12" font-weight="700" fill="#047857">80 SPS</text>
+<text x="636" y="158" font-size="13" font-weight="600" fill="#0f172a">DT</text>
+<text x="636" y="178" font-size="13" font-weight="600" fill="#0f172a">SCK</text>
+<text x="636" y="198" font-size="13" font-weight="600" fill="#0f172a">VCC</text>
+<text x="636" y="218" font-size="13" font-weight="600" fill="#0f172a">GND</text>
+<rect x="170" y="300" width="170" height="120" rx="12" fill="#ffedd5" stroke="#ea580c" stroke-width="2"/>
+<text x="255" y="358" text-anchor="middle" font-size="15" font-weight="700" fill="#7c2d12">Brake load cell</text>
+<text x="255" y="382" text-anchor="middle" font-size="12" fill="#9a3412">E+ · E− · A+ · A−</text>
+<rect x="620" y="300" width="170" height="120" rx="12" fill="#ffedd5" stroke="#ea580c" stroke-width="2"/>
+<text x="705" y="358" text-anchor="middle" font-size="15" font-weight="700" fill="#7c2d12">Throttle load cell</text>
+<text x="705" y="382" text-anchor="middle" font-size="12" fill="#9a3412">E+ · E− · A+ · A−</text>
+<path d="M205 220 V300" stroke="#9a3412" stroke-width="2"/>
+<text x="205" y="264" text-anchor="middle" font-size="11" font-weight="600" fill="#7c2d12">E+</text>
+<path d="M245 220 V300" stroke="#9a3412" stroke-width="2"/>
+<text x="245" y="264" text-anchor="middle" font-size="11" font-weight="600" fill="#7c2d12">E−</text>
+<path d="M285 220 V300" stroke="#9a3412" stroke-width="2"/>
+<text x="285" y="264" text-anchor="middle" font-size="11" font-weight="600" fill="#7c2d12">A+</text>
+<path d="M325 220 V300" stroke="#9a3412" stroke-width="2"/>
+<text x="325" y="264" text-anchor="middle" font-size="11" font-weight="600" fill="#7c2d12">A−</text>
+<path d="M655 220 V300" stroke="#9a3412" stroke-width="2"/>
+<text x="655" y="264" text-anchor="middle" font-size="11" font-weight="600" fill="#7c2d12">E+</text>
+<path d="M695 220 V300" stroke="#9a3412" stroke-width="2"/>
+<text x="695" y="264" text-anchor="middle" font-size="11" font-weight="600" fill="#7c2d12">E−</text>
+<path d="M735 220 V300" stroke="#9a3412" stroke-width="2"/>
+<text x="735" y="264" text-anchor="middle" font-size="11" font-weight="600" fill="#7c2d12">A+</text>
+<path d="M775 220 V300" stroke="#9a3412" stroke-width="2"/>
+<text x="775" y="264" text-anchor="middle" font-size="11" font-weight="600" fill="#7c2d12">A−</text>
+<path d="M340 154 H372 V200 H380" fill="none" stroke="#047857" stroke-width="2.5"/>
+<path d="M340 174 H364 V245 H380" fill="none" stroke="#2563eb" stroke-width="2.5"/>
+<path d="M340 194 H356 V340 H380" fill="none" stroke="#b91c1c" stroke-width="2.5"/>
+<path d="M340 214 H348 V385 H380" fill="none" stroke="#111827" stroke-width="2.5"/>
+<path d="M620 154 H588 V200 H580" fill="none" stroke="#047857" stroke-width="2.5"/>
+<path d="M620 174 H596 V245 H580" fill="none" stroke="#2563eb" stroke-width="2.5"/>
+<path d="M620 194 H604 V340 H580" fill="none" stroke="#b91c1c" stroke-width="2.5"/>
+<path d="M620 214 H612 V385 H580" fill="none" stroke="#111827" stroke-width="2.5"/>
+<text x="480" y="592" text-anchor="middle" font-size="13" fill="#475569">Author's build: HX711 modules powered at 5 V. Verify logic levels for your module — see the warning in the README.</text>
+</svg>

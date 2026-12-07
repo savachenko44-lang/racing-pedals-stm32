@@ -13,7 +13,7 @@ if not defined OUTPUT set "OUTPUT=PedalsConfig.exe"
 "%CSC%" /nologo /optimize+ /target:winexe "/out:%OUTPUT%" /win32icon:PedalsConfig.ico /win32manifest:app.manifest ^
   /resource:design\v1.2\app_icon.png,RacingPedals.AppIcon.png ^
   /r:System.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Management.dll ^
-  PedalsConfig.cs PedalsConfig.Visuals.cs PedalsConfig.Dialogs.cs
+  PedalsConfig.cs PedalsConfig.Visuals.cs PedalsConfig.Dialogs.cs PedalsConfig.CalibrationUi.cs
 set "RESULT=%ERRORLEVEL%"
 popd
 exit /b %RESULT%
